@@ -4,7 +4,7 @@ import packageMetadata from "../package.json";
 
 import {
   ApiError, acceptCurrentPrivacy, checkServer, createAccount, deleteDeviceData, getPrivacyConfig,
-  getPrivacyStatus, listAccounts, normalizeServerUrl, registerDevice, updateAccount,
+  getPrivacyStatus, listAccounts, login, logout, normalizeServerUrl, updateAccount,
 } from "./api";
 import { adSlotConfig } from "./ads";
 import { UpdatePanel, useAppUpdate } from "./AppUpdate";
@@ -15,7 +15,6 @@ import {
 import { clearSettings, loadSettings, saveSettings } from "./storage";
 import type { Account, AppSettings, FileCandidate } from "./types";
 import { uploadRecords } from "./upload";
-import { isVehicleNumber, sanitizeVehicleNumber } from "./vehicle";
 
 type Tab = "submit" | "settings";
 
@@ -38,35 +37,88 @@ export default function App() {
   const isGnc = activeAccount?.deviceType === "GNC_2000";
   const nativeItrPicker = isItr && usesNativeItrFolderPicker();
 
-  const refreshData = useCallback(async (current: AppSettings) => {
-    const next = await listAccounts(current.serverUrl, current.token);
-    setAccounts(next);
-    if (!current.defaultAccountId && next[0]) {
-      const updated = { ...current, defaultAccountId: next[0].id };
-      await saveSettings(updated);
-      setSettings(updated);
+  const sessionToken = useRef<string | null>(null);
+
+  const clearSession = useCallback(async (reason = "", revoke?: Promise<void>) => {
+    sessionToken.current = null;
+    pendingUsb.current = false;
+    setBooting(true);
+    setSettings(null);
+    setAccounts([]);
+    setPrivacyCurrent(null);
+    setTab("submit");
+    setNotice("");
+    setProgress("");
+    // Always remove local credentials, even when the network or one native store fails.
+    const [local, usb, server] = await Promise.allSettled([
+      clearSettings(),
+      isAndroid ? ItrFolderPicker.resetUsbFolders() : undefined,
+      revoke,
+    ]);
+    const messages = [reason];
+    if (local.status === "rejected" || usb.status === "rejected") {
+      messages.push("휴대폰의 로그인 정보나 USB 권한을 모두 지우지 못했어요. 기기 설정에서 앱 데이터를 삭제해주세요.");
     }
+    if (server.status === "rejected" && !(server.reason instanceof ApiError && server.reason.status === 401)) {
+      messages.push("휴대폰에서 로그아웃했지만 서버 연결에 실패했어요. 다시 로그인하면 이전 세션이 종료됩니다.");
+    }
+    setError(messages.filter(Boolean).join("\n"));
+    setBooting(false);
   }, []);
 
-  const connect = useCallback(async (current: AppSettings) => {
-    setError("");
-    try {
-      const privacy = await getPrivacyStatus(current.serverUrl, current.token);
-      setPrivacyCurrent(privacy.current);
-      if (privacy.current) await refreshData(current);
-    } catch (caught) {
-      setPrivacyCurrent(null);
-      setError(messageOf(caught));
+  const handleSessionError = useCallback(async (current: AppSettings, caught: unknown) => {
+    if (sessionToken.current !== current.token) return;
+    if (caught instanceof ApiError) {
+      if (caught.status === 401 || caught.code === "DEVICE_DISABLED" || caught.code === "INVALID_SERVER_URL") {
+        await clearSession(caught.status === 401 ? "로그인이 만료됐어요. 다시 로그인해주세요." : messageOf(caught));
+        return;
+      }
+      if (caught.code === "PRIVACY_CONSENT_REQUIRED") setPrivacyCurrent(false);
     }
-  }, [refreshData]);
+    setNotice("");
+    setError(messageOf(caught));
+  }, [clearSession]);
+
+  const connect = useCallback(async (current: AppSettings, signedIn = false) => {
+    setError("");
+    setPrivacyCurrent(null);
+    try {
+      if (!signedIn) {
+        const privacy = await getPrivacyStatus(current.serverUrl, current.token);
+        if (sessionToken.current !== current.token) return;
+        if (!privacy.current) {
+          setPrivacyCurrent(false);
+          return;
+        }
+      }
+      const next = await listAccounts(current.serverUrl, current.token);
+      if (sessionToken.current !== current.token) return;
+      const defaultAccountId = next[0]?.id ?? "";
+      if (current.defaultAccountId !== defaultAccountId) {
+        const updated = { ...current, defaultAccountId };
+        await saveSettings(updated);
+        if (sessionToken.current !== current.token) return;
+        setSettings(updated);
+      }
+      setAccounts(next);
+      setPrivacyCurrent(true);
+      if (signedIn && !defaultAccountId) {
+        setTab("settings");
+        setNotice("로그인했어요. 공단 계정을 연결하고 운행기록장치를 선택해주세요.");
+      }
+    } catch (caught) {
+      await handleSessionError(current, caught);
+    }
+  }, [handleSessionError]);
 
   useEffect(() => {
     let stopped = false;
     void loadSettings().then(async saved => {
       if (stopped) return;
+      sessionToken.current = saved?.token ?? null;
       setSettings(saved);
       if (saved) await connect(saved);
-      setBooting(false);
+      if (!stopped) setBooting(false);
     }).catch(caught => {
       if (stopped) return;
       setError(messageOf(caught));
@@ -97,7 +149,7 @@ export default function App() {
   // A cold-start USB intent stays on the native side until consent and the account are ready.
   // A second attach while importing is drained only after the current session has been released.
   const runImport = useCallback(async (source: "usb" | "folder" | File[]) => {
-    if (!settings || !activeAccount || !privacyCurrent) return;
+    if (!settings || sessionToken.current !== settings.token || !activeAccount || !privacyCurrent) return;
     if (busy.current) {
       if (source === "usb") pendingUsb.current = true;
       return;
@@ -128,15 +180,14 @@ export default function App() {
         ? "서버에 접수됐어요. 이제 USB를 빼셔도 됩니다."
         : "검사 요청을 접수했어요. USB를 빼셔도 됩니다. 공단 전송은 꺼져 있어요.");
     } catch (caught) {
-      setNotice("");
       setTab("submit");
-      setError(messageOf(caught));
+      await handleSessionError(settings, caught);
     } finally {
       await releaseNativeCandidateSessions(records);
       finishOperation();
       setProgress("");
     }
-  }, [settings, activeAccount, privacyCurrent, finishOperation]);
+  }, [settings, activeAccount, privacyCurrent, finishOperation, handleSessionError]);
 
   useEffect(() => {
     if (!isAndroid || booting || !settings || !privacyCurrent || !activeAccount) return;
@@ -152,53 +203,59 @@ export default function App() {
     };
   }, [booting, settings, privacyCurrent, activeAccount, runImport, usbSignal]);
 
-  async function handleRegistered(next: AppSettings) {
-    await saveSettings(next);
+  async function handleLogin(next: AppSettings) {
+    try {
+      await saveSettings(next);
+    } catch {
+      await clearSession("로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해주세요.", logout(next.serverUrl, next.token));
+      return;
+    }
+    sessionToken.current = next.token;
     setSettings(next);
-    setPrivacyCurrent(true);
-    setError("");
-    setNotice("기기 등록이 끝났어요. 공단 계정을 한 번만 연결해주세요.");
-    setTab("settings");
-    await refreshData(next);
+    setTab("submit");
+    setBooting(true);
+    await connect(next, true);
+    setBooting(false);
   }
 
   async function updateSettings(patch: Partial<AppSettings>) {
-    if (!settings) return;
+    if (!settings || sessionToken.current !== settings.token) return;
     const updated = { ...settings, ...patch };
     await saveSettings(updated);
-    setSettings(updated);
+    if (sessionToken.current === settings.token) setSettings(updated);
   }
 
   async function resetDevice(erase = false) {
-    if (!settings || busy.current) return;
+    if (!settings || busy.current || sessionToken.current !== settings.token) return;
     const prompt = erase
-      ? "서버의 계정, 이력과 원본을 삭제할까요? 공단으로 전송된 자료는 남습니다. 제품 키 재발급이 필요합니다."
-      : "이 휴대폰에서 로그아웃할까요? 서버의 계정과 제출 이력은 그대로 남습니다.";
+      ? "앱 계정과 서버에 저장한 공단 계정, 제출 이력과 원본을 모두 삭제할까요? 복구할 수 없으며 이미 공단에 보낸 자료는 남습니다."
+      : "이 휴대폰에서 로그아웃할까요? USB 폴더 권한과 전송 설정은 초기화되고, 서버의 공단 계정과 제출 이력은 유지됩니다.";
     if (!window.confirm(prompt)) return;
+    busy.current = true;
     try {
-      if (erase) await deleteDeviceData(settings.serverUrl, settings.token);
-      if (isAndroid) await ItrFolderPicker.resetUsbFolders();
-      await clearSettings();
-      setSettings(null);
-      setAccounts([]);
-      setTab("submit");
-      setPrivacyCurrent(null);
-      setNotice("");
-      setError("");
+      if (erase) {
+        await deleteDeviceData(settings.serverUrl, settings.token);
+        await clearSession();
+      } else {
+        await clearSession("", logout(settings.serverUrl, settings.token));
+      }
     } catch (caught) {
-      setError(messageOf(caught));
+      await handleSessionError(settings, caught);
+    } finally {
+      finishOperation();
     }
   }
 
   if (booting) return <div className="splash"><div className="spinner" /><p>앱을 준비하고 있어요</p></div>;
   const updatePanel = <UpdatePanel state={update} settings={tab === "settings"} whileIdle={whileIdle} />;
-  if (!settings) return <DeviceSetup onComplete={handleRegistered}>{updatePanel}</DeviceSetup>;
+  if (!settings) return <LoginScreen onComplete={handleLogin} reason={error}>{updatePanel}</LoginScreen>;
   if (privacyCurrent === false) {
     return (
       <PrivacyRenewal
         settings={settings}
         onAccepted={() => connect(settings)}
-        onError={caught => setError(messageOf(caught))}
+        onError={caught => void handleSessionError(settings, caught)}
+        onLogout={() => void resetDevice()}
         error={error}
       >{updatePanel}</PrivacyRenewal>
     );
@@ -267,11 +324,12 @@ export default function App() {
             settings={settings} accounts={accounts} onSettings={updateSettings}
             onAccount={async account => {
               await updateSettings({ defaultAccountId: account.id });
+              if (sessionToken.current !== settings.token) return;
               setAccounts([account]);
               setNotice("공단 계정을 저장했습니다.");
               setTab("submit");
             }}
-            onError={caught => setError(messageOf(caught))}
+            onError={caught => void handleSessionError(settings, caught)}
             onReset={() => void resetDevice()} onErase={() => void resetDevice(true)}
           />
         )}
@@ -287,84 +345,135 @@ export default function App() {
   );
 }
 
-function DeviceSetup({ onComplete, children }: { onComplete: (settings: AppSettings) => Promise<void>; children: React.ReactNode }) {
+function LoginScreen({ onComplete, reason, children }: {
+  onComplete: (settings: AppSettings) => Promise<void>;
+  reason: string;
+  children: React.ReactNode;
+}) {
   const [serverUrl, setServerUrl] = useState("https://etas.zerocoke.kr");
-  const [deviceName, setDeviceName] = useState("");
-  const [productKey, setProductKey] = useState("");
-  const [transmitEnabled, setTransmitEnabled] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(reason);
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [locationAccepted, setLocationAccepted] = useState(false);
 
-  async function submit(event: FormEvent) {
+  async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
+    const form = event.currentTarget;
+    const id = form.elements.namedItem("username") as HTMLInputElement;
+    const secret = form.elements.namedItem("password") as HTMLInputElement;
+    const username = id.value.trim().toLowerCase();
+    const password = secret.value;
+    if (!/^[a-z0-9][a-z0-9._-]{2,31}$/.test(username)) {
+      setError("아이디는 영문 또는 숫자로 시작하는 3~32자입니다. 점, 밑줄, 붙임표도 사용할 수 있어요.");
+      id.focus();
+      return;
+    }
+    if (!password.trim() || password.length < 10 || password.length > 128) {
+      setError("관리자가 발급한 비밀번호를 입력해주세요. 비밀번호는 10~128자입니다.");
+      secret.focus();
+      return;
+    }
+    if (!privacyAccepted || !locationAccepted) {
+      setError("개인정보처리방침을 확인하고 개인위치정보 처리에 동의해주세요.");
+      return;
+    }
     setBusy(true);
     setError("");
+    setShowPassword(false);
     try {
-      if (!isVehicleNumber(deviceName)) throw new Error("차량번호 뒤 4자리를 입력해주세요.");
-      if (!privacyAccepted || !locationAccepted) {
-        throw new Error("개인정보처리방침을 확인하고 개인위치정보 처리에 동의해주세요.");
-      }
       const normalized = normalizeServerUrl(serverUrl);
-      await checkServer(normalized);
       const privacy = await getPrivacyConfig(normalized);
-      if (!privacy.legalReady) throw new Error("운영자 개인정보 보호 설정이 완료되지 않았습니다.");
-      const registered = await registerDevice({
-        serverUrl: normalized,
-        productKey: productKey.trim(),
-        vehicleNumber: deviceName.trim(),
+      if (!privacy.legalReady) throw new Error("서버의 개인정보 보호 설정이 완료되지 않았어요. 관리자에게 문의해주세요.");
+      const result = await login({
+        serverUrl: normalized, username, password,
         privacyVersion: privacy.privacyVersion,
         locationTermsVersion: privacy.locationTermsVersion,
       });
       await onComplete({
         serverUrl: normalized,
-        token: registered.token,
-        deviceName: deviceName.trim(),
+        token: result.token,
+        deviceName: result.device.name,
         defaultAccountId: "",
-        transmitEnabled,
+        transmitEnabled: false,
       });
     } catch (caught) {
       setError(messageOf(caught));
+      if (caught instanceof ApiError && caught.code === "PRIVACY_CONSENT_REQUIRED") {
+        setPrivacyAccepted(false);
+        setLocationAccepted(false);
+      }
     } finally {
+      secret.value = "";
       setBusy(false);
     }
   }
 
+  const open = (path: string) => void openPublicPage(serverUrl, path).catch(caught => setError(messageOf(caught)));
   return (
-    <main className="setup-page">
-      <div className="brand-mark"><img src="/logo.png" alt="운행기록 제출" /></div>
-      <p className="eyebrow">처음 한 번만 설정해요</p>
-      <h1>운행기록 제출</h1>
+    <main className="setup-page login-page">
+      <header className="login-brand">
+        <img src="/logo.png" alt="" width="56" height="56" />
+        <div><p className="eyebrow">eTAS 운행기록 제출</p><h1>로그인</h1></div>
+      </header>
+      <p className="setup-intro">관리자가 발급한 앱 아이디와 비밀번호를 입력해주세요. 공단 계정은 로그인 후 따로 연결합니다.</p>
       {children}
-      <p className="setup-intro">차량별 제품 키와 차량번호 뒤 4자리를 입력해주세요.</p>
-      {error && <Notice kind="danger">{error}</Notice>}
-      <form className="form-card" onSubmit={(event) => void submit(event)}>
-        <label>서버 주소<input type="url" value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="https://etas.example.com" required /></label>
-        <label>차량번호<input inputMode="numeric" pattern="[0-9]{4}" minLength={4} maxLength={4} value={deviceName} onChange={(event) => setDeviceName(sanitizeVehicleNumber(event.target.value))} placeholder="뒤 4자리 (예: 1234)" autoComplete="off" required /></label>
-        <label>제품 키<input type="password" value={productKey} onChange={(event) => setProductKey(event.target.value)} autoCapitalize="none" autoComplete="off" placeholder="ETAS-..." required /></label>
-        <label className="consent-row"><input type="checkbox" checked={privacyAccepted} onChange={(event) => setPrivacyAccepted(event.target.checked)} required /><span><button type="button" onClick={() => void openPublicPage(serverUrl, "/privacy?source=app").catch((caught) => setError(messageOf(caught)))}>개인정보처리방침</button>을 확인했습니다. (필수)</span></label>
-        <label className="consent-row"><input type="checkbox" checked={locationAccepted} onChange={(event) => setLocationAccepted(event.target.checked)} required /><span><button type="button" onClick={() => void openPublicPage(serverUrl, "/location-terms?source=app").catch((caught) => setError(messageOf(caught)))}>개인위치정보 처리 안내</button>에 동의합니다. (필수)</span></label>
-        <label className="consent-row">
-          <input type="checkbox" checked={transmitEnabled} onChange={event => setTransmitEnabled(event.target.checked)} />
-          <span>검사 후 공단에 자동 제출합니다. (선택)<br />끄면 서버에 보내 검사만 진행합니다.</span>
+      <form className="form-card" autoComplete="off" onSubmit={submit}>
+        <label>아이디
+          <input name="username" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+            placeholder="앱 아이디" enterKeyHint="next" required disabled={busy} />
         </label>
-        <button className="primary-button" disabled={busy}>{busy ? "연결 확인 중..." : "서버 연결하기"}</button>
+        <div className="password-field">
+          <label htmlFor="login-password">비밀번호</label>
+          <div>
+            <input id="login-password" name="password" type={showPassword ? "text" : "password"}
+              autoComplete="off" autoCapitalize="none" autoCorrect="off" spellCheck={false}
+              placeholder="앱 비밀번호" enterKeyHint="go" required disabled={busy} />
+            <button type="button" aria-controls="login-password" aria-label="비밀번호 표시" aria-pressed={showPassword}
+              disabled={busy} onClick={() => setShowPassword(value => !value)}>{showPassword ? "숨기기" : "보기"}</button>
+          </div>
+        </div>
+        <div className="login-consents">
+          <label className="consent-row">
+            <input type="checkbox" checked={privacyAccepted} onChange={event => setPrivacyAccepted(event.target.checked)} disabled={busy} required />
+            <span><button type="button" onClick={() => open("/privacy?source=app")}>개인정보처리방침</button>을 확인했습니다. (필수)</span>
+          </label>
+          <label className="consent-row">
+            <input type="checkbox" checked={locationAccepted} onChange={event => setLocationAccepted(event.target.checked)} disabled={busy} required />
+            <span><button type="button" onClick={() => open("/location-terms?source=app")}>개인위치정보 처리</button>에 동의합니다. (필수)</span>
+          </label>
+        </div>
+        {error && <Notice kind="danger">{error}</Notice>}
+        <div>
+          <button className="primary-button" type="submit" disabled={busy}>{busy ? "로그인 중…" : "로그인"}</button>
+          <p className="login-duration">이 휴대폰에서 최대 150일간 로그인이 유지됩니다.</p>
+        </div>
+        <details className="login-server">
+          <summary>서버 설정 <span>{serverUrl}</span></summary>
+          <label>서버 주소
+            <input type="url" value={serverUrl} disabled={busy} autoCapitalize="none" spellCheck={false}
+              placeholder="https://etas.example.com" onChange={event => {
+                setServerUrl(event.target.value);
+                setPrivacyAccepted(false);
+                setLocationAccepted(false);
+              }} />
+          </label>
+          <p className="privacy-copy">관리자가 안내한 주소가 있을 때만 변경해주세요.</p>
+        </details>
       </form>
-      <div className="setup-help-actions">
-        <button type="button" className="setup-link-button" onClick={() => void openPublicPage(serverUrl, "/product-key?source=app").catch((caught) => setError(messageOf(caught)))}>제품 키 발급 도움말 ↗</button>
-        <button type="button" className="setup-link-button" onClick={() => void openPublicPage(serverUrl, "/contact?source=app").catch((caught) => setError(messageOf(caught)))}>문의하기 ↗</button>
-      </div>
+      <button type="button" className="text-button login-help" onClick={() => open("/contact?source=app")}>계정 문의하기 ↗</button>
     </main>
   );
 }
 
-function PrivacyRenewal({ settings, onAccepted, onError, error, children }: {
+function PrivacyRenewal({ settings, onAccepted, onError, onLogout, error, children }: {
   children: React.ReactNode;
   error: string;
   settings: AppSettings;
   onAccepted: () => Promise<void>;
   onError: (error: unknown) => void;
+  onLogout: () => void;
 }) {
   const [privacyAccepted, setPrivacyAccepted] = useState(false);
   const [locationAccepted, setLocationAccepted] = useState(false);
@@ -397,6 +506,7 @@ function PrivacyRenewal({ settings, onAccepted, onError, error, children }: {
         <label className="consent-row"><input type="checkbox" checked={privacyAccepted} onChange={(event) => setPrivacyAccepted(event.target.checked)} /><span><button type="button" onClick={() => void openPublicPage(settings.serverUrl, "/privacy?source=app").catch(onError)}>개인정보처리방침</button>을 확인했습니다. (필수)</span></label>
         <label className="consent-row"><input type="checkbox" checked={locationAccepted} onChange={(event) => setLocationAccepted(event.target.checked)} /><span><button type="button" onClick={() => void openPublicPage(settings.serverUrl, "/location-terms?source=app").catch(onError)}>개인위치정보 처리 안내</button>를 확인하고 동의합니다. (필수)</span></label>
         <button className="primary-button" disabled={busy || !privacyAccepted || !locationAccepted} onClick={() => void accept()}>{busy ? "저장 중..." : "동의하고 계속"}</button>
+        <button className="text-button" disabled={busy} onClick={onLogout}>로그아웃</button>
       </div>
     </main>
   );
@@ -430,8 +540,8 @@ function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, on
   return (
     <section className="screen settings-screen">
       <div className="setting-card">
-        <h2>현재 연결</h2>
-        <dl><div><dt>차량번호</dt><dd>{settings.deviceName}</dd></div><div><dt>서버</dt><dd>{settings.serverUrl}</dd></div></dl>
+        <h2>로그인 정보</h2>
+        <dl><div><dt>아이디</dt><dd>{settings.deviceName}</dd></div><div><dt>서버</dt><dd>{settings.serverUrl}</dd></div></dl>
         <button className="secondary-button" onClick={() => void verify()} disabled={checking}>{checking ? "확인 중..." : "연결 상태 확인"}</button>
         {health && <p className="health-message">{health}</p>}
       </div>
@@ -450,14 +560,14 @@ function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, on
           onAccount={onAccount}
           onError={onError}
         />
-        <p className="privacy-copy">차량 한 대에는 공단 계정 하나만 연결되며, 필요할 때 같은 자리에서 변경할 수 있습니다.</p>
+        <p className="privacy-copy">앱 아이디 하나에 공단 계정 하나를 연결할 수 있어요. 다음에 로그인하면 연결한 계정을 다시 불러옵니다.</p>
       </div>
 
       <div className="setting-card">
         <h2>제출 방식</h2>
         <label className="toggle-row">
           <span className="toggle-copy"><strong>공단 전송 사용</strong><small>끄면 변환과 검사까지만 진행합니다.</small></span>
-          <input className="toggle-input" type="checkbox" role="switch" checked={settings.transmitEnabled} onChange={(event) => void onSettings({ transmitEnabled: event.target.checked })} />
+          <input className="toggle-input" type="checkbox" role="switch" checked={settings.transmitEnabled} onChange={(event) => void onSettings({ transmitEnabled: event.target.checked }).catch(onError)} />
           <span className="toggle-control" aria-hidden="true" />
         </label>
         {settings.transmitEnabled && <p className="warning-copy">운행기록을 보내면 공단 전송까지 자동으로 진행됩니다.</p>}
@@ -474,8 +584,8 @@ function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, on
         <button onClick={() => void openPublicPage(settings.serverUrl, "/privacy?source=app").catch(onError)}>개인정보처리방침 ↗</button>
         <button onClick={() => void openPublicPage(settings.serverUrl, "/location-terms?source=app").catch(onError)}>개인위치정보 안내 ↗</button>
       </div>
-      <button className="danger-button" onClick={onErase}>내 정보 및 서버 연결 삭제</button>
       <button className="secondary-button logout-button" onClick={onReset}>이 휴대폰에서 로그아웃</button>
+      <button className="danger-button" onClick={onErase}>앱 계정과 내 정보 삭제</button>
       <p className="app-version">버전 {packageMetadata.version}</p>
     </section>
   );
@@ -518,7 +628,7 @@ function AccountForm({ settings, currentAccount, onAccount, onError }: {
   if (!open) {
     return (
       <button className="secondary-button" onClick={() => setOpen(true)}>
-        {currentAccount ? "공단 계정 변경" : "+ 계정 추가"}
+        {currentAccount ? "공단 계정 변경" : "+ 공단 계정 추가"}
       </button>
     );
   }
@@ -574,11 +684,15 @@ function NavButton({ active, icon, label, onClick }: { active: boolean; icon: st
 }
 
 function messageOf(error: unknown): string {
-  if (error instanceof ApiError && error.code === "INVALID_TOKEN") return "기기 인증이 만료됐어요. 설정에서 로그아웃 후 다시 등록해주세요.";
-  if (error instanceof ApiError && error.code === "DEVICE_DISABLED") return "이 차량의 이용이 중지됐습니다. 관리자에게 문의해주세요.";
-  if (error instanceof ApiError && ["INVALID_PRODUCT_KEY", "INVALID_REGISTRATION_KEY"].includes(error.code)) return "차량번호와 제품 키가 일치하지 않습니다.";
-  if (error instanceof ApiError && ["PRODUCT_KEY_DISABLED", "REGISTRATION_KEY_DISABLED"].includes(error.code)) return "사용이 중지된 차량입니다. 관리자에게 문의해주세요.";
-  if (error instanceof ApiError && ["PRODUCT_KEY_CLAIMED", "REGISTRATION_KEY_CLAIMED"].includes(error.code)) return "이미 등록된 차량입니다. 휴대폰을 바꾸셨다면 관리자에게 제품 키 재발급을 요청해주세요.";
+  if (error instanceof ApiError) {
+    switch (error.code) {
+      case "INVALID_CREDENTIALS": return "아이디 또는 비밀번호가 맞지 않아요. 관리자에게 받은 정보를 확인해주세요.";
+      case "LOGIN_RATE_LIMITED": return "로그인 시도가 너무 많아요. 잠시 후 다시 시도해주세요.";
+      case "DEVICE_DISABLED": return "계정 사용이 중지됐어요. 관리자에게 문의해주세요.";
+      case "PRIVACY_CONSENT_REQUIRED": return "최신 개인정보 안내를 확인하고 다시 동의해주세요.";
+      case "LEGAL_PROFILE_REQUIRED": return "서버의 개인정보 보호 설정이 완료되지 않았어요. 관리자에게 문의해주세요.";
+    }
+  }
   return error instanceof Error ? error.message : "알 수 없는 문제가 발생했습니다";
 }
 

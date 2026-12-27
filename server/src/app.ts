@@ -20,6 +20,7 @@ import {
   adminSetupRequiredPage,
 } from "./admin-ui.js";
 import { AgentClient } from "./agent-client.js";
+import { AppLoginLimiter, appPassword, appUsername, hashAppPassword, verifyAppPassword } from "./app-auth.js";
 import { AppError } from "./app-error.js";
 import { missingLegalProfile, type ServerConfig } from "./config.js";
 import { hashToken, SecretBox, secureEqual } from "./crypto.js";
@@ -29,8 +30,6 @@ import { convertRecordZip, isSafeUploadName } from "./record-zip.js";
 import {
   contactPage,
   homePage,
-  productKeyHelpPage,
-  productKeyPage,
   PUBLIC_SCRIPT,
   PUBLIC_STYLES,
 } from "./public-ui.js";
@@ -39,7 +38,6 @@ import type {
   AgentPort,
   DeviceRecord,
   DeviceType,
-  RegistrationKeyRecord,
   SubmissionRecord,
   SubmitMode,
 } from "./domain.js";
@@ -83,7 +81,7 @@ export async function buildApp(
   await app.register(cors, {
     origin: config.corsOrigins,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["authorization", "content-type", "x-bootstrap-key"],
+    allowedHeaders: ["authorization", "content-type"],
   });
   await app.register(multipart, {
     limits: { fileSize: config.uploadMaxBytes, files: 1, fields: 10, parts: 11 },
@@ -96,6 +94,7 @@ export async function buildApp(
     config.adminTotpSecret,
     config.masterKey,
   );
+  const loginLimiter = new AppLoginLimiter();
   const adminLoginAttempts = new Map<string, { failures: number; resetAt: number }>();
   const publicInquiryAttempts = new Map<string, { count: number; resetAt: number }>();
   const inquiryNotifier = options.inquiryNotifier ?? (
@@ -149,7 +148,7 @@ export async function buildApp(
   });
 
   app.addHook("onRequest", async (request) => {
-    const pathname = request.url.split("?", 1)[0] ?? "";
+    const pathname = request.routeOptions.url ?? request.url.split("?", 1)[0] ?? "";
     const adminRoute = pathname === "/admin"
       || pathname.startsWith("/admin/")
       || pathname.startsWith("/v1/admin/");
@@ -193,14 +192,6 @@ export async function buildApp(
     return publicHtmlReply(reply, homePage());
   });
 
-  app.get("/product-key", async (_request, reply) => {
-    return publicHtmlReply(reply, productKeyPage());
-  });
-
-  app.get("/product-key/help", async (_request, reply) => {
-    return publicHtmlReply(reply, productKeyHelpPage(), true);
-  });
-
   app.get("/contact", async (_request, reply) => {
     return publicHtmlReply(reply, contactPage());
   });
@@ -239,21 +230,18 @@ export async function buildApp(
     if (body.privacyConsent !== "yes") {
       throw new AppError(400, "PRIVACY_CONSENT_REQUIRED", "개인정보 수집 동의가 필요합니다");
     }
-    const type = body.type === "PURCHASE" ? "PURCHASE" : body.type === "SUPPORT" ? "SUPPORT" : undefined;
-    if (!type) throw new AppError(400, "INVALID_INQUIRY_TYPE", "문의 유형이 올바르지 않습니다");
-    const vehicleNumber = typeof body.vehicleNumber === "string" ? body.vehicleNumber.trim() : "";
-    if (!/^\d{4}$/.test(vehicleNumber)) {
-      throw new AppError(400, "INVALID_VEHICLE_NUMBER", "차량번호는 뒤 4자리 숫자여야 합니다");
+    if (body.type !== "SUPPORT") {
+      throw new AppError(400, "INVALID_INQUIRY_TYPE", "서비스 문의만 접수할 수 있습니다");
     }
     const message = typeof body.message === "string" ? body.message.trim() : "";
-    if (type === "SUPPORT" && !message) {
+    if (!message) {
       throw new AppError(400, "INQUIRY_MESSAGE_REQUIRED", "문의 내용을 입력해주세요");
     }
     const inquiry = database.createInquiry({
       id: randomUUID(),
-      type,
+      type: "SUPPORT",
       contact: phoneNumberField(body.contact),
-      vehicleNumber,
+      vehicleNumber: "",
       message: message.slice(0, 1_000),
     });
     let notificationDelivered = false;
@@ -279,7 +267,8 @@ export async function buildApp(
       if (!/^[A-Za-z0-9_-]{43}$/.test(request.params.token)) {
         return reply.status(404).type("text/plain; charset=utf-8").send("결과 링크를 찾을 수 없습니다");
       }
-      const cipher = database.findResultLinkCipher(hashToken(request.params.token));
+      const device = authenticateConsented(request, database);
+      const cipher = database.findResultLinkCipher(hashToken(request.params.token), device.id);
       if (!cipher) {
         return reply.status(410).type("text/plain; charset=utf-8").send("결과 링크가 만료되었습니다");
       }
@@ -315,13 +304,6 @@ export async function buildApp(
       }
     }
     return session;
-  }
-
-  function authenticateLegacyAdmin(request: FastifyRequest): void {
-    if (adminAuth.enabled) {
-      throw new AppError(403, "ADMIN_WEB_REQUIRED", "2단계 인증이 적용된 /admin을 사용하세요");
-    }
-    authenticateAdmin(request, config.bootstrapKey);
   }
 
   app.get("/admin/styles.css", async (_request, reply) => {
@@ -459,223 +441,77 @@ export async function buildApp(
     return reply.status(204).send();
   });
 
-  app.get("/admin/api/product-keys", async (request, reply) => {
+  app.get("/admin/api/users", async (request, reply) => {
     adminNoStore(reply);
     requireAdminSession(request);
-    return { items: database.listRegistrationKeys().map(registrationKeyDto) };
+    return { items: database.listAppUsers(), unassignedDevices: database.listUnassignedDevices() };
   });
 
-  app.post("/admin/api/product-keys", async (request, reply) => {
+  app.post("/admin/api/users", { bodyLimit: 4096 }, async (request, reply) => {
     adminNoStore(reply);
     requireAdminSession(request, true);
-    const vehicleNumber = vehicleNumberField(objectBody(request.body).vehicleNumber);
-    const productKey = createRegistrationKeyValue();
-    const record = database.createRegistrationKey({
-      id: randomUUID(),
-      vehicleNumber,
-      keyHash: hashToken(productKey),
-    });
-    if (!record) throw new AppError(409, "VEHICLE_KEY_EXISTS", "해당 차량번호의 제품 키가 이미 존재합니다");
-    return reply.status(201).send({ ...registrationKeyDto(record), productKey });
+    const body = objectBody(request.body);
+    const username = appUsername(body.username);
+    const legacyDeviceId = body.legacyDeviceId === undefined
+      ? undefined
+      : requiredText(body.legacyDeviceId, "legacyDeviceId", 1, 128);
+    const passwordHash = await hashAppPassword(appPassword(body.password));
+    const user = database.createAppUser({ username, passwordHash, legacyDeviceId });
+    app.log.info({ adminAction: "user.create", userId: user.id, migrated: Boolean(legacyDeviceId) });
+    return reply.status(201).send(user);
   });
 
-  app.patch<{ Params: { id: string } }>("/admin/api/product-keys/:id", async (request, reply) => {
+  app.patch<{ Params: { id: string } }>("/admin/api/users/:id", { bodyLimit: 4096 }, async (request, reply) => {
     adminNoStore(reply);
     requireAdminSession(request, true);
-    const active = objectBody(request.body).active;
-    if (typeof active !== "boolean") throw new AppError(400, "INVALID_FIELD", "active 값은 boolean이어야 합니다");
-    const record = database.setRegistrationKeyActive(request.params.id, active);
-    if (!record) throw new AppError(404, "PRODUCT_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-    return registrationKeyDto(record);
-  });
-
-  app.post<{ Params: { id: string } }>("/admin/api/product-keys/:id/reissue", async (request, reply) => {
-    adminNoStore(reply);
-    requireAdminSession(request, true);
-    const productKey = createRegistrationKeyValue();
-    const record = database.reissueRegistrationKey({
-      id: request.params.id,
-      keyHash: hashToken(productKey),
-      revokedTokenHash: hashToken(randomBytes(32).toString("base64url")),
-    });
-    if (!record) throw new AppError(404, "PRODUCT_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-    return { ...registrationKeyDto(record), productKey };
-  });
-
-  // 구버전 관리자 화면과 배포 중인 앱을 위한 호환 경로다.
-  app.get("/admin/api/registration-keys", async (request, reply) => {
-    adminNoStore(reply);
-    requireAdminSession(request);
-    return { items: database.listRegistrationKeys().map(registrationKeyDto) };
-  });
-
-  app.post("/admin/api/registration-keys", async (request, reply) => {
-    adminNoStore(reply);
-    requireAdminSession(request, true);
-    const vehicleNumber = vehicleNumberField(objectBody(request.body).vehicleNumber);
-    const registrationKey = createRegistrationKeyValue();
-    const record = database.createRegistrationKey({
-      id: randomUUID(),
-      vehicleNumber,
-      keyHash: hashToken(registrationKey),
-    });
-    if (!record) throw new AppError(409, "VEHICLE_KEY_EXISTS", "해당 차량번호의 제품 키가 이미 존재합니다");
-    return reply.status(201).send({ ...registrationKeyDto(record), registrationKey });
-  });
-
-  app.patch<{ Params: { id: string } }>(
-    "/admin/api/registration-keys/:id",
-    async (request, reply) => {
-      adminNoStore(reply);
-      requireAdminSession(request, true);
-      const active = objectBody(request.body).active;
-      if (typeof active !== "boolean") throw new AppError(400, "INVALID_FIELD", "active 값은 boolean이어야 합니다");
-      const record = database.setRegistrationKeyActive(request.params.id, active);
-      if (!record) throw new AppError(404, "REGISTRATION_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-      return registrationKeyDto(record);
-    },
-  );
-
-  app.post<{ Params: { id: string } }>(
-    "/admin/api/registration-keys/:id/reissue",
-    async (request, reply) => {
-      adminNoStore(reply);
-      requireAdminSession(request, true);
-      const registrationKey = createRegistrationKeyValue();
-      const record = database.reissueRegistrationKey({
-        id: request.params.id,
-        keyHash: hashToken(registrationKey),
-        revokedTokenHash: hashToken(randomBytes(32).toString("base64url")),
-      });
-      if (!record) throw new AppError(404, "REGISTRATION_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-      return { ...registrationKeyDto(record), registrationKey };
-    },
-  );
-
-  app.get("/v1/admin/registration-keys", async (request) => {
-    authenticateLegacyAdmin(request);
-    return { items: database.listRegistrationKeys().map(registrationKeyDto) };
-  });
-
-  app.get("/v1/admin/product-keys", async (request) => {
-    authenticateLegacyAdmin(request);
-    return { items: database.listRegistrationKeys().map(registrationKeyDto) };
-  });
-
-  app.post("/v1/admin/product-keys", async (request, reply) => {
-    authenticateLegacyAdmin(request);
-    const vehicleNumber = vehicleNumberField(objectBody(request.body).vehicleNumber);
-    const productKey = createRegistrationKeyValue();
-    const record = database.createRegistrationKey({
-      id: randomUUID(),
-      vehicleNumber,
-      keyHash: hashToken(productKey),
-    });
-    if (!record) throw new AppError(409, "VEHICLE_KEY_EXISTS", "해당 차량번호의 제품 키가 이미 존재합니다");
-    return reply.status(201).send({ ...registrationKeyDto(record), productKey });
-  });
-
-  app.patch<{ Params: { id: string } }>("/v1/admin/product-keys/:id", async (request) => {
-    authenticateLegacyAdmin(request);
-    const active = objectBody(request.body).active;
-    if (typeof active !== "boolean") throw new AppError(400, "INVALID_FIELD", "active 값은 boolean이어야 합니다");
-    const record = database.setRegistrationKeyActive(request.params.id, active);
-    if (!record) throw new AppError(404, "PRODUCT_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-    return registrationKeyDto(record);
-  });
-
-  app.post<{ Params: { id: string } }>("/v1/admin/product-keys/:id/reissue", async (request) => {
-    authenticateLegacyAdmin(request);
-    const productKey = createRegistrationKeyValue();
-    const record = database.reissueRegistrationKey({
-      id: request.params.id,
-      keyHash: hashToken(productKey),
-      revokedTokenHash: hashToken(randomBytes(32).toString("base64url")),
-    });
-    if (!record) throw new AppError(404, "PRODUCT_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-    return { ...registrationKeyDto(record), productKey };
-  });
-
-  app.post("/v1/admin/registration-keys", async (request, reply) => {
-    authenticateLegacyAdmin(request);
-    const vehicleNumber = vehicleNumberField(objectBody(request.body).vehicleNumber);
-    const registrationKey = createRegistrationKeyValue();
-    const record = database.createRegistrationKey({
-      id: randomUUID(),
-      vehicleNumber,
-      keyHash: hashToken(registrationKey),
-    });
-    if (!record) {
-      throw new AppError(409, "VEHICLE_KEY_EXISTS", "해당 차량번호의 제품 키가 이미 존재합니다");
+    const body = objectBody(request.body);
+    const reset = Object.hasOwn(body, "password");
+    if (Object.keys(body).length !== 1 || (!reset && typeof body.active !== "boolean")) {
+      throw new AppError(400, "INVALID_FIELD", "비밀번호 또는 사용 여부 중 하나를 입력해주세요.");
     }
-    return reply.status(201).send({ ...registrationKeyDto(record), registrationKey });
+    const changes = reset
+      ? { passwordHash: await hashAppPassword(appPassword(body.password)) }
+      : { active: body.active as boolean };
+    const user = database.updateAppUser(request.params.id, changes);
+    if (!user) throw new AppError(404, "USER_NOT_FOUND", "사용자를 찾을 수 없습니다.");
+    const adminAction = reset ? "user.reset" : user.active ? "user.enable" : "user.disable";
+    app.log.info({ adminAction, userId: user.id });
+    return user;
   });
 
-  app.patch<{ Params: { id: string } }>(
-    "/v1/admin/registration-keys/:id",
-    async (request) => {
-      authenticateLegacyAdmin(request);
-      const active = objectBody(request.body).active;
-      if (typeof active !== "boolean") {
-        throw new AppError(400, "INVALID_FIELD", "active 값은 boolean이어야 합니다");
-      }
-      const record = database.setRegistrationKeyActive(request.params.id, active);
-      if (!record) throw new AppError(404, "REGISTRATION_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-      return registrationKeyDto(record);
-    },
-  );
-
-  app.post<{ Params: { id: string } }>(
-    "/v1/admin/registration-keys/:id/reissue",
-    async (request) => {
-      authenticateLegacyAdmin(request);
-      const registrationKey = createRegistrationKeyValue();
-      const record = database.reissueRegistrationKey({
-        id: request.params.id,
-        keyHash: hashToken(registrationKey),
-        revokedTokenHash: hashToken(randomBytes(32).toString("base64url")),
-      });
-      if (!record) throw new AppError(404, "REGISTRATION_KEY_NOT_FOUND", "제품 키를 찾을 수 없습니다");
-      return { ...registrationKeyDto(record), registrationKey };
-    },
-  );
-
-  app.post("/v1/devices/register", async (request, reply) => {
-    const missingLegal = missingReleasePrivacyRequirements(config);
-    if (missingLegal.length > 0) {
+  app.post("/v1/auth/login", { bodyLimit: 4096 }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    if (missingReleasePrivacyRequirements(config).length > 0) {
       throw new AppError(
         503,
         "LEGAL_PROFILE_REQUIRED",
-        "개인정보 법정 고지와 Windows 전송구간 보호가 완료되기 전에는 신규 등록할 수 없습니다",
+        "개인정보 고지와 Windows 전송구간 보호 설정을 완료한 뒤 로그인할 수 있습니다.",
       );
     }
     const body = objectBody(request.body);
     requireConsentPayload(body);
-    const vehicleNumber = vehicleNumberField(body.vehicleNumber);
-    const suppliedKey = requiredText(body.productKey ?? body.registrationKey, "productKey", 10, 200);
-    const registration = database.findRegistrationKeyForClaim(
-      vehicleNumber,
-      hashToken(suppliedKey),
-    );
-    if (!registration) {
-      throw new AppError(401, "INVALID_PRODUCT_KEY", "차량번호 또는 제품 키가 올바르지 않습니다");
-    }
-    if (!registration.active) {
-      throw new AppError(403, "PRODUCT_KEY_DISABLED", "사용이 중지된 제품 키입니다");
-    }
-    const transferred = Boolean(registration.deviceId && registration.claimedAt);
-    const token = randomBytes(32).toString("base64url");
-    const device = database.claimRegistrationKey({
-      registrationKeyId: registration.id,
-      deviceId: randomUUID(),
-      vehicleNumber,
-      tokenHash: hashToken(token),
+    const username = appUsername(body.username);
+    const password = appPassword(body.password);
+    const user = database.findAppUserForLogin(username);
+    const valid = await loginLimiter.verify(request.ip, username, async () => {
+      const matches = await verifyAppPassword(password, user?.passwordHash);
+      return matches && Boolean(user?.active);
     });
+    const token = randomBytes(32).toString("base64url");
+    // Re-check the user and hash in SQLite: an admin can revoke access while scrypt runs.
+    const device = valid && user
+      ? database.startAppSession(user.id, user.passwordHash, hashToken(token))
+      : undefined;
     if (!device) {
-      throw new AppError(409, "PRODUCT_KEY_CLAIMED", "제품 키가 이미 사용되었습니다");
+      throw new AppError(401, "INVALID_CREDENTIALS", "아이디 또는 비밀번호를 확인해주세요.");
     }
     recordCurrentConsents(database, device.id, request, config.masterKey);
-    return reply.status(201).send({ device, token, transferred });
+    return { device, token };
+  });
+
+  app.post("/v1/auth/logout", { bodyLimit: 1024 }, async (request, reply) => {
+    database.endAppSession(sessionHash(request));
+    return reply.status(204).send();
   });
 
   app.get("/v1/privacy/status", async (request) => {
@@ -817,6 +653,7 @@ export async function buildApp(
       const file = await stat(temporaryPath);
       if (file.size <= 0) throw new AppError(400, "EMPTY_TXT", "빈 TXT 파일은 제출할 수 없습니다");
       const sha256 = await sha256File(temporaryPath);
+      authenticateConsented(request, database);
       const existing = database.findItrBatchFile(batch.id, nameKey);
       if (existing) {
         if (existing.size !== file.size || existing.sha256 !== sha256) {
@@ -875,6 +712,13 @@ export async function buildApp(
     const archivePath = path.join(config.dataDir, "itr-batches", batch.id, `${submissionId}.tar.gz`);
     await createRecordArchive(archivePath, files);
     const archive = await stat(archivePath);
+    const archiveHash = await sha256File(archivePath);
+    try {
+      authenticateConsented(request, database);
+    } catch (error) {
+      await rm(archivePath, { force: true });
+      throw error;
+    }
     const submission = database.createSubmission({
       id: submissionId,
       deviceId: device.id,
@@ -883,7 +727,7 @@ export async function buildApp(
       remoteFileName: `${submissionId}.tar.gz`,
       storedPath: archivePath,
       size: archive.size,
-      sha256: await sha256File(archivePath),
+      sha256: archiveHash,
       deviceType: "ITR_100L",
       fileCount: files.length,
       mode: batch.mode,
@@ -1001,7 +845,8 @@ export async function buildApp(
         throw new AppError(413, "FILE_TOO_LARGE", "파일이 허용 크기를 초과했습니다");
       }
       const sha256 = await sha256File(storedPath);
-      // USB scanning and ZIP verification can outlast a change of account. Check again before enqueueing.
+      // A login can be revoked while the multipart body or a large ZIP is being processed.
+      authenticateConsented(request, database);
       const expectedVersion = fields.accountUpdatedAt ?? account.updatedAt;
       if (database.getAccountForDevice(accountId, device.id)?.updatedAt !== expectedVersion) {
         throw new AppError(409, "ACCOUNT_CHANGED", "공단 계정이 변경됐어요. 앱을 다시 열고 USB를 다시 연결해주세요.");
@@ -1059,16 +904,16 @@ export async function buildApp(
   return app;
 }
 
-function authenticate(request: FastifyRequest, database: AppDatabase): DeviceRecord {
+function sessionHash(request: FastifyRequest): string {
   const authorization = header(request, "authorization");
   const match = authorization?.match(/^Bearer\s+(.+)$/i);
-  if (!match) throw new AppError(401, "AUTH_REQUIRED", "기기 인증 토큰이 필요합니다");
-  const tokenHash = hashToken(match[1]);
-  const device = database.findDeviceByTokenHash(tokenHash);
-  if (!device && database.isDeviceRegistrationDisabled(tokenHash)) {
-    throw new AppError(403, "DEVICE_DISABLED", "사용이 중지된 차량입니다");
-  }
-  if (!device) throw new AppError(401, "INVALID_TOKEN", "기기 인증 토큰이 올바르지 않습니다");
+  if (!match) throw new AppError(401, "AUTH_REQUIRED", "로그인이 필요합니다.");
+  return hashToken(match[1]);
+}
+
+function authenticate(request: FastifyRequest, database: AppDatabase): DeviceRecord {
+  const device = database.findDeviceByTokenHash(sessionHash(request));
+  if (!device) throw new AppError(401, "INVALID_TOKEN", "로그인이 만료되었습니다. 다시 로그인해주세요.");
   return device;
 }
 
@@ -1213,13 +1058,6 @@ async function removeManagedPath(target: string, dataDir: string): Promise<void>
   await rm(resolved, { recursive: true, force: true });
 }
 
-function authenticateAdmin(request: FastifyRequest, bootstrapKey: string): void {
-  const suppliedKey = header(request, "x-bootstrap-key");
-  if (!suppliedKey || !secureEqual(suppliedKey, bootstrapKey)) {
-    throw new AppError(401, "ADMIN_AUTH_REQUIRED", "관리자 인증 키가 올바르지 않습니다");
-  }
-}
-
 function accountDto(account: AccountRecord): Record<string, unknown> {
   return {
     id: account.id,
@@ -1228,19 +1066,6 @@ function accountDto(account: AccountRecord): Record<string, unknown> {
     deviceType: account.deviceType,
     createdAt: account.createdAt,
     updatedAt: account.updatedAt,
-  };
-}
-
-function registrationKeyDto(record: RegistrationKeyRecord): Record<string, unknown> {
-  return {
-    id: record.id,
-    vehicleNumber: record.vehicleNumber,
-    deviceId: record.deviceId || null,
-    active: record.active,
-    claimed: Boolean(record.claimedAt),
-    claimedAt: record.claimedAt,
-    createdAt: record.createdAt,
-    updatedAt: record.updatedAt,
   };
 }
 
@@ -1376,14 +1201,6 @@ function requiredText(value: unknown, name: string, min: number, max: number): s
   return normalized;
 }
 
-function vehicleNumberField(value: unknown): string {
-  const vehicleNumber = requiredText(value, "vehicleNumber", 4, 4);
-  if (!/^\d{4}$/.test(vehicleNumber)) {
-    throw new AppError(400, "INVALID_VEHICLE_NUMBER", "차량번호는 뒤 4자리 숫자여야 합니다");
-  }
-  return vehicleNumber;
-}
-
 function phoneNumberField(value: unknown): string {
   const input = requiredText(value, "contact", 9, 20);
   if (!/^[0-9()\-\s]+$/.test(input)) {
@@ -1394,10 +1211,6 @@ function phoneNumberField(value: unknown): string {
     throw new AppError(400, "INVALID_PHONE_NUMBER", "올바른 전화번호를 입력해주세요");
   }
   return phone;
-}
-
-function createRegistrationKeyValue(): string {
-  return `ETAS-${randomBytes(18).toString("base64url")}`;
 }
 
 function adminHtmlHeaders(reply: FastifyReply): void {
@@ -1411,7 +1224,7 @@ function adminHtmlHeaders(reply: FastifyReply): void {
     .type("text/html; charset=utf-8");
 }
 
-function publicHtmlReply(reply: FastifyReply, body: string, noIndex = false): FastifyReply {
+function publicHtmlReply(reply: FastifyReply, body: string): FastifyReply {
   reply
     .header("cache-control", "public, max-age=300")
     .header("strict-transport-security", "max-age=31536000")
@@ -1421,7 +1234,6 @@ function publicHtmlReply(reply: FastifyReply, body: string, noIndex = false): Fa
     .header("x-frame-options", "DENY")
     .header("permissions-policy", "camera=(), microphone=(), geolocation=()")
     .type("text/html; charset=utf-8");
-  if (noIndex) reply.header("x-robots-tag", "noindex, nofollow");
   return reply.send(body);
 }
 

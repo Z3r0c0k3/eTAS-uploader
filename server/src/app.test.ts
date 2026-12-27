@@ -8,6 +8,8 @@ import { gunzipSync } from "node:zlib";
 import { zipSync } from "fflate";
 
 import { generateTotpSecret, hashAdminPassword, totpCode } from "./admin-auth.js";
+import { hashAppPassword } from "./app-auth.js";
+import { LOCATION_TERMS_VERSION, PRIVACY_VERSION } from "./privacy-pages.js";
 import { buildApp } from "./app.js";
 import type { ServerConfig } from "./config.js";
 import { SecretBox, hashToken } from "./crypto.js";
@@ -116,7 +118,7 @@ test("Health API가 Windows 에이전트의 실제 연결 상태를 반영", asy
   assert.match(unavailable.json().error, /Windows agent unavailable/);
 });
 
-test("법정 고지 운영자 정보가 비어 있으면 준비 상태와 신규 등록을 차단", async (context) => {
+test("법정 고지 운영자 정보가 비어 있으면 준비 상태와 로그인을 차단", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-legal-gate-"));
   const config = testConfig(dataDir);
   config.legal.operatorName = "";
@@ -132,14 +134,14 @@ test("법정 고지 운영자 정보가 비어 있으면 준비 상태와 신규
 
   const registration = await app.inject({
     method: "POST",
-    url: "/v1/devices/register",
-    payload: consentedRegistration("1234", "ETAS-test-product-key"),
+    url: "/v1/auth/login",
+    payload: loginPayload(),
   });
   assert.equal(registration.statusCode, 503);
   assert.equal(registration.json().error.code, "LEGAL_PROFILE_REQUIRED");
 });
 
-test("Windows 전송구간이 평문 gRPC이면 출시 준비와 신규 등록을 차단", async (context) => {
+test("Windows 전송구간이 평문 gRPC이면 출시 준비와 로그인을 차단", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-mtls-gate-"));
   const config = testConfig(dataDir);
   config.agentInsecure = true;
@@ -157,14 +159,14 @@ test("Windows 전송구간이 평문 gRPC이면 출시 준비와 신규 등록�
 
   const registration = await app.inject({
     method: "POST",
-    url: "/v1/devices/register",
-    payload: consentedRegistration("1234", "ETAS-test-product-key"),
+    url: "/v1/auth/login",
+    payload: loginPayload(),
   });
   assert.equal(registration.statusCode, 503);
   assert.equal(registration.json().error.code, "LEGAL_PROFILE_REQUIRED");
 });
 
-test("반응형 공개 홈페이지와 제품 키·문의 접수", async (context) => {
+test("공개 홈페이지에 가입·제품 키 발급이 없고 서비스 문의만 접수한다", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-public-"));
   const notifier = new FakeInquiryNotifier();
   const app = await buildApp(testConfig(dataDir), {
@@ -180,29 +182,20 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
   const home = await app.inject({ method: "GET", url: "/" });
   assert.equal(home.statusCode, 200);
   assert.match(home.body, /운행기록 제출/);
-  assert.match(home.body, /무료 제품 키 신청/);
+  assert.doesNotMatch(home.body, /제품 키|product-key/);
   assert.match(home.body, /width=device-width/);
   assert.equal(home.body.includes('href="/admin"'), false);
   assert.match(String(home.headers["content-security-policy"]), /frame-ancestors 'none'/);
 
-  const product = await app.inject({ method: "GET", url: "/product-key" });
-  assert.equal(product.statusCode, 200);
-  assert.match(product.body, /차량용 제품 키/);
-  assert.match(product.body, /무료 발급 요청/);
-  assert.equal(/토스|결제|15,000원|5,000원/.test(product.body), false);
-
-  const removedPaymentRoute = await app.inject({
-    method: "POST",
-    url: "/v1/public/payment-orders",
-    payload: {},
-  });
-  assert.equal(removedPaymentRoute.statusCode, 404);
-
-  const help = await app.inject({ method: "GET", url: "/product-key/help" });
-  assert.equal(help.statusCode, 200);
-  assert.match(help.body, /무료 제품 키 신청/);
-  assert.match(help.body, /href="\/product-key\?source=app"/);
-  assert.match(String(help.headers["x-robots-tag"]), /noindex/);
+  for (const url of ["/product-key", "/product-key/help"]) {
+    assert.equal((await app.inject({ method: "GET", url })).statusCode, 404);
+  }
+  for (const url of [
+    "/v1/public/payment-orders", "/v1/auth/signup", "/v1/devices/register",
+    "/v1/admin/registration-keys", "/v1/admin/product-keys", "/admin/api/product-keys",
+  ]) {
+    assert.equal((await app.inject({ method: "POST", url, payload: {} })).statusCode, 404);
+  }
 
   const contact = await app.inject({ method: "GET", url: "/contact" });
   assert.equal(contact.statusCode, 200);
@@ -211,6 +204,7 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
   const privacy = await app.inject({ method: "GET", url: "/privacy" });
   assert.equal(privacy.statusCode, 200);
   assert.match(privacy.body, /개인정보처리방침/);
+  assert.match(privacy.body, /최대 150일/);
   assert.match(privacy.body, /원본은 작업 종료 즉시 파기/);
   assert.match(privacy.body, /운전자 또는 차주와 직접 이용계약/);
   assert.equal(privacy.body.includes("DIRECT_CONTROLLER"), false);
@@ -219,8 +213,8 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
   assert.match(location.body, /개인위치정보 처리 안내/);
   const privacyConfig = await app.inject({ method: "GET", url: "/v1/privacy/config" });
   assert.equal(privacyConfig.json().legalReady, true);
-  assert.equal(privacyConfig.json().privacyVersion, "2026-12-14");
-  assert.equal(privacyConfig.json().locationTermsVersion, "2026-12-14");
+  assert.equal(privacyConfig.json().privacyVersion, PRIVACY_VERSION);
+  assert.equal(privacyConfig.json().locationTermsVersion, LOCATION_TERMS_VERSION);
 
   const noConsent = await app.inject({
     method: "POST",
@@ -234,9 +228,8 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
     method: "POST",
     url: "/v1/public/inquiries",
     payload: {
-      type: "PURCHASE",
+      type: "SUPPORT",
       contact: "010-0000-0000",
-      vehicleNumber: "1234",
       message: "ITR-100L 한 대",
       privacyConsent: "yes",
     },
@@ -246,20 +239,14 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
   assert.equal(submitted.json().notificationDelivered, true);
   assert.equal(notifier.inquiries.length, 1);
   assert.equal(notifier.inquiries[0]?.contact, "01000000000");
-  assert.equal(notifier.inquiries[0]?.vehicleNumber, "1234");
+  assert.equal(notifier.inquiries[0]?.vehicleNumber, "");
 
-  const missingVehicle = await app.inject({
-    method: "POST",
-    url: "/v1/public/inquiries",
-    payload: {
-      type: "SUPPORT",
-      contact: "01000000000",
-      message: "차량 문의",
-      privacyConsent: "yes",
-    },
+  const removedPurchase = await app.inject({
+    method: "POST", url: "/v1/public/inquiries",
+    payload: { type: "PURCHASE", contact: "01000000000", message: "발급", privacyConsent: "yes" },
   });
-  assert.equal(missingVehicle.statusCode, 400);
-  assert.equal(missingVehicle.json().error.code, "INVALID_VEHICLE_NUMBER");
+  assert.equal(removedPurchase.statusCode, 400);
+  assert.equal(removedPurchase.json().error.code, "INVALID_INQUIRY_TYPE");
 
   const invalidPhone = await app.inject({
     method: "POST",
@@ -267,13 +254,38 @@ test("반응형 공개 홈페이지와 제품 키·문의 접수", async (contex
     payload: {
       type: "SUPPORT",
       contact: "support@example.com",
-      vehicleNumber: "1234",
       message: "차량 문의",
       privacyConsent: "yes",
     },
   });
   assert.equal(invalidPhone.statusCode, 400);
   assert.equal(invalidPhone.json().error.code, "INVALID_PHONE_NUMBER");
+});
+
+test("로그인 실패가 반복되면 같은 ID의 다른 IP 시도도 제한하고 업로드는 인증을 요구한다", async (context) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-login-limit-"));
+  const app = await buildApp(testConfig(dataDir), { agent: new FakeAgent(), workerEnabled: false });
+  context.after(async () => {
+    await app.close();
+    await rm(dataDir, { recursive: true, force: true });
+  });
+
+  for (const url of ["/v1/submissions", "/v1/itr-archives", "/v1/gnc-archives", "/v1/accounts"]) {
+    assert.equal((await app.inject({ method: "POST", url, payload: {} })).statusCode, 401);
+  }
+  for (let i = 0; i < 8; i++) {
+    const denied = await app.inject({ method: "POST", url: "/v1/auth/login", payload: loginPayload() });
+    assert.equal(denied.statusCode, 401);
+  }
+  const limited = await app.inject({
+    method: "POST", url: "/v1/auth/login", remoteAddress: "192.0.2.5", payload: loginPayload("DRIVER"),
+  });
+  assert.equal(limited.statusCode, 429);
+  assert.equal(limited.json().error.code, "LOGIN_RATE_LIMITED");
+  await provision(dataDir, "another");
+  assert.equal((await app.inject({
+    method: "POST", url: "/v1/auth/login", payload: loginPayload("another"),
+  })).statusCode, 200);
 });
 
 test("관리자 경로는 허용된 내부 IP에서만 응답", async (context) => {
@@ -340,7 +352,7 @@ test("Caddy HTTPS 관리자 로그인에는 Secure 쿠키를 유지", async (con
   assert.match(String(login.headers["set-cookie"]), /; Secure/);
 });
 
-test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", async (context) => {
+test("/admin 비밀번호와 TOTP 로그인 후 허가한 사용자만 발급·중지·재설정", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-admin-"));
   const totpSecret = generateTotpSecret();
   const config = testConfig(dataDir);
@@ -358,13 +370,10 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
   assert.match(String(loginPage.headers["content-security-policy"]), /frame-ancestors 'none'/);
   assert.equal(loginPage.headers["cache-control"], "no-store");
 
-  const legacyAdmin = await app.inject({
-    method: "GET",
-    url: "/v1/admin/registration-keys",
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-  });
-  assert.equal(legacyAdmin.statusCode, 403);
-  assert.equal(legacyAdmin.json().error.code, "ADMIN_WEB_REQUIRED");
+  assert.equal((await app.inject({ method: "GET", url: "/admin/api/users" })).statusCode, 401);
+  assert.equal((await app.inject({
+    method: "POST", url: "/admin/api/users", payload: loginPayload(),
+  })).statusCode, 401);
 
   const code = totpCode(totpSecret);
   const wrongLogin = await app.inject({
@@ -392,7 +401,7 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
     headers: { cookie: sessionCookie },
   });
   assert.match(dashboard.body, /서비스 통합 관리자/);
-  assert.match(dashboard.body, /제품 키·서비스 문의/);
+  assert.match(dashboard.body, /서비스 문의/);
   assert.match(dashboard.body, /데이터베이스 관리/);
   const csrfToken = dashboard.body.match(/name="csrf-token" content="([A-Za-z0-9_-]+)"/)?.[1];
   assert.ok(csrfToken);
@@ -403,8 +412,7 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
     payload: {
       type: "SUPPORT",
       contact: "010-0000-0000",
-      vehicleNumber: "5678",
-      message: "제품 키 변경 문의",
+      message: "로그인 문의",
       privacyConsent: "yes",
     },
   });
@@ -415,7 +423,7 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
     headers: { cookie: sessionCookie },
   });
   assert.equal(inquiries.statusCode, 200);
-  assert.equal(inquiries.json().items[0].message, "제품 키 변경 문의");
+  assert.equal(inquiries.json().items[0].message, "로그인 문의");
   const inquiryId = inquiries.json().items[0].id as string;
   const deletedInquiry = await app.inject({
     method: "DELETE",
@@ -424,49 +432,73 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
   });
   assert.equal(deletedInquiry.statusCode, 204);
 
-  const missingCsrf = await app.inject({
-    method: "POST",
-    url: "/admin/api/product-keys",
-    headers: { cookie: sessionCookie },
-    payload: { vehicleNumber: "1234" },
-  });
-  assert.equal(missingCsrf.statusCode, 403);
+  assert.match(dashboard.body, /create-user-form/);
+  const headers = { cookie: sessionCookie, "x-csrf-token": csrfToken };
+  const usersUrl = "/admin/api/users";
+  const username = "Driver_7";
+  const password = "  sample test only  ";
+  const createUser = (payload: Record<string, unknown>) =>
+    app.inject({ method: "POST", url: usersUrl, headers, payload });
+  const loginUser = (name: string, value: string) =>
+    app.inject({ method: "POST", url: "/v1/auth/login", payload: loginPayload(name, value) });
+  const status = (value: string) =>
+    app.inject({ method: "GET", url: "/v1/accounts", headers: { authorization: `Bearer ${value}` } });
 
-  const issued = await app.inject({
-    method: "POST",
-    url: "/admin/api/product-keys",
-    headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
-    payload: { vehicleNumber: "1234" },
+  const noCsrf = await app.inject({
+    method: "POST", url: usersUrl, headers: { cookie: sessionCookie }, payload: { username, password },
   });
-  assert.equal(issued.statusCode, 201, issued.body);
-  assert.match(issued.json().productKey, /^ETAS-/);
+  assert.equal(noCsrf.statusCode, 403);
+  assert.equal((await createUser({ username: "a/b", password })).statusCode, 400);
+  assert.equal((await createUser({ username, password: "short" })).statusCode, 400);
+  const created = await createUser({ username, password });
+  assert.equal(created.statusCode, 201, created.body);
+  assert.equal(created.json().username, "driver_7");
+  assert.equal(created.json().active, true);
+  assert.doesNotMatch(created.body, /sample test|scrypt|password|token/i);
+  assert.equal((await createUser({ username: "driver_7", password })).statusCode, 409);
+  const url = usersUrl + "/" + created.json().id;
+  const change = (payload: Record<string, unknown>) =>
+    app.inject({ method: "PATCH", url, headers, payload });
+  assert.equal((await change({ active: false, password })).statusCode, 400);
+  assert.equal((await change({ active: "true" })).statusCode, 400);
+  assert.equal((await app.inject({
+    method: "PATCH", url, headers: { cookie: sessionCookie }, payload: { active: false },
+  })).statusCode, 403);
+  const wrong = await loginUser(username, password.trim());
+  const unknown = await loginUser("missing", password);
+  assert.equal(wrong.statusCode, 401);
+  assert.equal(wrong.json().error.code, "INVALID_CREDENTIALS");
+  assert.equal(unknown.body, wrong.body);
+  const first = await loginUser(username.toUpperCase(), password);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().device.name, "driver_7");
+  assert.equal(first.headers["cache-control"], "no-store");
+  assert.equal((await status(first.json().token)).statusCode, 200);
 
-  const list = await app.inject({
-    method: "GET",
-    url: "/admin/api/product-keys",
-    headers: { cookie: sessionCookie },
+  const list = await app.inject({ method: "GET", url: usersUrl, headers });
+  assert.equal(list.json().items.length, 1);
+  assert.ok(list.json().items[0].lastLoginAt);
+  assert.deepEqual(list.json().unassignedDevices, []);
+  assert.doesNotMatch(list.body, /sample test|scrypt|password|token/i);
+  assert.equal((await change({ active: false })).json().active, false);
+  assert.equal((await status(first.json().token)).statusCode, 401);
+  assert.equal((await loginUser(username, password)).body, wrong.body);
+  assert.equal((await change({ active: true })).json().active, true);
+  assert.equal((await status(first.json().token)).statusCode, 401);
+  const second = await loginUser(username, password);
+  assert.equal(second.statusCode, 200);
+  const replacement = "new sample credentials";
+  assert.equal((await change({ password: replacement })).statusCode, 200);
+  assert.equal((await status(second.json().token)).statusCode, 401);
+  assert.equal((await loginUser(username, password)).body, wrong.body);
+  const third = await loginUser(username, replacement);
+  assert.equal(third.statusCode, 200);
+  const signOut = await app.inject({
+    method: "POST", url: "/v1/auth/logout",
+    headers: { authorization: `Bearer ${third.json().token}` },
   });
-  assert.equal(list.statusCode, 200);
-  assert.equal(list.json().items[0].vehicleNumber, "1234");
-  assert.equal("productKey" in list.json().items[0], false);
-  const registrationId = list.json().items[0].id as string;
-
-  const disabled = await app.inject({
-    method: "PATCH",
-    url: `/admin/api/product-keys/${registrationId}`,
-    headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
-    payload: { active: false },
-  });
-  assert.equal(disabled.statusCode, 200);
-  assert.equal(disabled.json().active, false);
-
-  const reissued = await app.inject({
-    method: "POST",
-    url: `/admin/api/product-keys/${registrationId}/reissue`,
-    headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
-  });
-  assert.equal(reissued.statusCode, 200);
-  assert.match(reissued.json().productKey, /^ETAS-/);
+  assert.equal(signOut.statusCode, 204);
+  assert.equal((await status(third.json().token)).statusCode, 401);
 
   const databaseTables = await app.inject({
     method: "GET",
@@ -475,6 +507,10 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
   });
   assert.equal(databaseTables.statusCode, 200, databaseTables.body);
   assert.ok(databaseTables.json().items.some((item: { name: string }) => item.name === "inquiries"));
+
+  assert.doesNotMatch(databaseTables.body, /app_users/);
+  const protectedTable = await app.inject({ method: "GET", url: "/admin/api/database/app_users", headers });
+  assert.equal(protectedTable.statusCode, 400);
 
   const insertedDbRow = await app.inject({
     method: "POST",
@@ -548,7 +584,7 @@ test("/admin 비밀번호와 TOTP 로그인 후 차량 제품 키를 관리", as
   assert.equal(rateLimited.statusCode, 429);
 });
 
-test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
+test("앱 로그인, 공단 계정 복구와 격리, DTR 접수와 탈퇴", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-api-"));
   const agent = new FakeAgent();
   const app = await buildApp(testConfig(dataDir), { agent, workerEnabled: false });
@@ -584,30 +620,17 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
   const unauthorized = await app.inject({ method: "GET", url: "/v1/accounts" });
   assert.equal(unauthorized.statusCode, 401);
 
-  const productKeyReply = await app.inject({
-    method: "POST",
-    url: "/v1/admin/product-keys",
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-    payload: { vehicleNumber: "1234" },
+  await provision(dataDir, "driver");
+  const login = (username: string) =>
+    app.inject({ method: "POST", url: "/v1/auth/login", payload: loginPayload(username) });
+  const withoutConsent = await app.inject({
+    method: "POST", url: "/v1/auth/login",
+    payload: { ...loginPayload(), privacyVersion: "old" },
   });
-  assert.equal(productKeyReply.statusCode, 201);
-  const productKey = productKeyReply.json().productKey as string;
-  assert.match(productKey, /^ETAS-/);
-
-  const wrongVehicle = await app.inject({
-    method: "POST",
-    url: "/v1/devices/register",
-    payload: consentedRegistration("9999", productKey),
-  });
-  assert.equal(wrongVehicle.statusCode, 401);
-
-  const registration = await app.inject({
-    method: "POST",
-    url: "/v1/devices/register",
-    payload: consentedRegistration("1234", productKey),
-  });
-  assert.equal(registration.statusCode, 201);
-  let token = registration.json().token as string;
+  assert.equal(withoutConsent.statusCode, 400);
+  const firstLogin = await login("driver");
+  assert.equal(firstLogin.statusCode, 200, firstLogin.body);
+  let token = firstLogin.json().token as string;
   assert.ok(token);
 
   const consent = await app.inject({
@@ -617,7 +640,7 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
   });
   assert.equal(consent.statusCode, 200);
   assert.equal(consent.json().current, true);
-  assert.match(consent.json().privacyAcceptedAt, /^2026-/);
+  assert.ok(Date.parse(consent.json().privacyAcceptedAt));
 
   const accountReply = await app.inject({
     method: "POST",
@@ -667,13 +690,9 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
   assert.equal(duplicateAccount.json().error.code, "DEVICE_ACCOUNT_EXISTS");
 
   const previousToken = token;
-  const transferred = await app.inject({
-    method: "POST",
-    url: "/v1/devices/register",
-    payload: consentedRegistration("1234", productKey),
-  });
-  assert.equal(transferred.statusCode, 201);
-  assert.equal(transferred.json().transferred, true);
+  const transferred = await login("driver");
+  assert.equal(transferred.statusCode, 200);
+  assert.equal(transferred.json().device.id, firstLogin.json().device.id);
   token = transferred.json().token as string;
   assert.notEqual(token, previousToken);
   const previousDevice = await app.inject({
@@ -690,20 +709,10 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
   assert.equal(transferredAccounts.statusCode, 200);
   assert.equal(transferredAccounts.json().items[0].alias, "변경 계정");
 
-  const secondKeyReply = await app.inject({
-    method: "POST",
-    url: "/v1/admin/registration-keys",
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-    payload: { vehicleNumber: "5678" },
-  });
-  const secondKey = secondKeyReply.json().registrationKey as string;
-  const secondRegistration = await app.inject({
-    method: "POST",
-    url: "/v1/devices/register",
-    payload: { ...consentedRegistration("5678", secondKey), registrationKey: secondKey },
-  });
-  assert.equal(secondRegistration.statusCode, 201);
-  let secondToken = secondRegistration.json().token as string;
+  await provision(dataDir, "another");
+  const secondLogin = await login("another");
+  assert.equal(secondLogin.statusCode, 200);
+  const secondToken = secondLogin.json().token as string;
   assert.notEqual(secondToken, token);
 
   const secondAccounts = await app.inject({
@@ -725,68 +734,6 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
     },
   });
   assert.equal(secondAccountReply.statusCode, 201);
-
-  const keyList = await app.inject({
-    method: "GET",
-    url: "/v1/admin/registration-keys",
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-  });
-  assert.equal(keyList.statusCode, 200);
-  assert.equal(keyList.json().items.length, 2);
-  assert.equal("registrationKey" in keyList.json().items[0], false);
-  const secondKeyRecord = keyList.json().items.find(
-    (item: Record<string, unknown>) => item.vehicleNumber === "5678",
-  ) as Record<string, unknown>;
-
-  const disabledKey = await app.inject({
-    method: "PATCH",
-    url: `/v1/admin/registration-keys/${String(secondKeyRecord.id)}`,
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-    payload: { active: false },
-  });
-  assert.equal(disabledKey.statusCode, 200);
-  const disabledDevice = await app.inject({
-    method: "GET",
-    url: "/v1/accounts",
-    headers: { authorization: `Bearer ${secondToken}` },
-  });
-  assert.equal(disabledDevice.statusCode, 403);
-  assert.equal(disabledDevice.json().error.code, "DEVICE_DISABLED");
-
-  await app.inject({
-    method: "PATCH",
-    url: `/v1/admin/registration-keys/${String(secondKeyRecord.id)}`,
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-    payload: { active: true },
-  });
-  const reissue = await app.inject({
-    method: "POST",
-    url: `/v1/admin/registration-keys/${String(secondKeyRecord.id)}/reissue`,
-    headers: { "x-bootstrap-key": "bootstrap-test" },
-  });
-  assert.equal(reissue.statusCode, 200);
-  const replacementKey = reissue.json().registrationKey as string;
-  const revokedDevice = await app.inject({
-    method: "GET",
-    url: "/v1/accounts",
-    headers: { authorization: `Bearer ${secondToken}` },
-  });
-  assert.equal(revokedDevice.statusCode, 401);
-  const replacementRegistration = await app.inject({
-    method: "POST",
-    url: "/v1/devices/register",
-    payload: { ...consentedRegistration("5678", replacementKey), registrationKey: replacementKey },
-  });
-  assert.equal(replacementRegistration.statusCode, 201);
-  secondToken = replacementRegistration.json().token as string;
-  const replacementAccounts = await app.inject({
-    method: "GET",
-    url: "/v1/accounts",
-    headers: { authorization: `Bearer ${secondToken}` },
-  });
-  assert.equal(replacementAccounts.statusCode, 200);
-  assert.equal(replacementAccounts.json().items.length, 1);
-  assert.equal(replacementAccounts.json().items[0].alias, "두 번째 차량");
 
   const itrBatchReply = await app.inject({
     method: "POST",
@@ -887,6 +834,8 @@ test("기기 등록, 계정 생성, DTR 접수 API", async (context) => {
     headers: { authorization: `Bearer ${secondToken}` },
   });
   assert.equal(erasedToken.statusCode, 401);
+  assert.equal((await login("another")).statusCode, 401);
+  assert.equal((await login("driver")).statusCode, 200);
 });
 
 async function usbFixture(context: TestContext, deviceType: DeviceType) {
@@ -898,15 +847,12 @@ async function usbFixture(context: TestContext, deviceType: DeviceType) {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
   });
-  const key = await app.inject({
-    method: "POST", url: "/v1/admin/product-keys", headers: { "x-bootstrap-key": "bootstrap-test" },
-    payload: { vehicleNumber: "1234" },
+  await provision(dataDir, "driver");
+  const login = await app.inject({
+    method: "POST", url: "/v1/auth/login", payload: loginPayload(),
   });
-  const registration = await app.inject({
-    method: "POST", url: "/v1/devices/register",
-    payload: consentedRegistration("1234", key.json().productKey),
-  });
-  const authorization = `Bearer ${registration.json().token}`;
+  assert.equal(login.statusCode, 200, login.body);
+  const authorization = `Bearer ${login.json().token}`;
   const account = await app.inject({
     method: "POST", url: "/v1/accounts", headers: { authorization },
     payload: { alias: "USB", etasUser: "user", etasPassword: "pass", deviceType },
@@ -1122,7 +1068,7 @@ test("영속 작업 큐가 DTR을 Windows 에이전트에 전달하고 최종 �
   const resultUrl = String(result?.transmission.result_url);
   assert.match(resultUrl, /^https:\/\/etas\.test\/v1\/results\/[A-Za-z0-9_-]{43}$/);
   const resultToken = new URL(resultUrl).pathname.split("/").at(-1)!;
-  const resultCipher = database.findResultLinkCipher(hashToken(resultToken));
+  const resultCipher = database.findResultLinkCipher(hashToken(resultToken), device.id);
   assert.ok(resultCipher);
   assert.doesNotMatch(resultCipher, /secret-token/);
   assert.match(secrets.decrypt(resultCipher), /secret-token/);
@@ -1156,10 +1102,20 @@ test("영속 작업 큐가 DTR을 Windows 에이전트에 전달하고 최종 �
   await assert.rejects(stat(archivePath), { code: "ENOENT" });
 
   const resultApp = await buildApp(testConfig(dataDir), { agent, workerEnabled: false });
-  // Windows requires both SQLite handles to be closed before the temp directory is removed.
-  const resultPage = await resultApp
-    .inject({ method: "GET", url: new URL(resultUrl).pathname })
-    .finally(() => resultApp.close());
+  const resultPage = await (async () => {
+    const url = new URL(resultUrl).pathname;
+    assert.equal((await resultApp.inject({ method: "GET", url })).statusCode, 401);
+    await provision(dataDir, "another");
+    const load = async (name: string) => {
+      const login = await resultApp.inject({
+        method: "POST", url: "/v1/auth/login", payload: loginPayload(name),
+      });
+      return resultApp.inject({ method: "GET", url, headers: { authorization: `Bearer ${login.json().token}` } });
+    };
+    assert.equal((await load("another")).statusCode, 410);
+    await provision(dataDir, "driver", device.id);
+    return load("driver");
+  })().finally(() => resultApp.close());
   assert.equal(resultPage.statusCode, 200);
   assert.equal(resultPage.headers["cache-control"], "no-store");
   assert.equal(resultPage.headers["referrer-policy"], "no-referrer");
@@ -1262,7 +1218,6 @@ function testConfig(dataDir: string): ServerConfig {
     databasePath: path.join(dataDir, "test.sqlite"),
     uploadMaxBytes: 1024 * 1024,
     corsOrigins: ["https://localhost"],
-    bootstrapKey: "bootstrap-test",
     adminAllowedCidrs: ["127.0.0.1/32", "::1/128", "192.0.2.0/24"],
     trustedProxyCidrs: [],
     masterKey: Buffer.alloc(32, 7),
@@ -1284,14 +1239,26 @@ function testConfig(dataDir: string): ServerConfig {
   };
 }
 
-function consentedRegistration(vehicleNumber: string, productKey: string): Record<string, unknown> {
+const testPassword = "test logins only";
+const fixtureHash = hashAppPassword(testPassword);
+
+async function provision(dataDir: string, username: string, legacyDeviceId?: string): Promise<void> {
+  const database = new AppDatabase(testConfig(dataDir).databasePath);
+  try {
+    database.createAppUser({ username, passwordHash: await fixtureHash, legacyDeviceId });
+  } finally {
+    database.close();
+  }
+}
+
+function loginPayload(username = "driver", password = testPassword) {
   return {
-    vehicleNumber,
-    productKey,
+    username,
+    password,
     privacyAccepted: true,
     locationAccepted: true,
-    privacyVersion: "2026-12-14",
-    locationTermsVersion: "2026-12-14",
+    privacyVersion: PRIVACY_VERSION,
+    locationTermsVersion: LOCATION_TERMS_VERSION,
   };
 }
 

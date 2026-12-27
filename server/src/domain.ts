@@ -1,3 +1,5 @@
+export const APP_SESSION_DAYS = 150;
+
 export type SubmitMode = "VALIDATE_ONLY" | "TRANSMIT";
 export type DeviceType = "ECO_DTG_1000" | "ITR_100L" | "GNC_2000";
 
@@ -37,14 +39,12 @@ export interface DeviceRecord {
   createdAt: string;
 }
 
-export interface RegistrationKeyRecord {
+export interface AppUserRecord {
   id: string;
-  vehicleNumber: string;
-  deviceId: string;
+  username: string;
   active: boolean;
-  claimedAt: string;
   createdAt: string;
-  updatedAt: string;
+  lastLoginAt: string;
 }
 
 export type InquiryType = "PURCHASE" | "SUPPORT";

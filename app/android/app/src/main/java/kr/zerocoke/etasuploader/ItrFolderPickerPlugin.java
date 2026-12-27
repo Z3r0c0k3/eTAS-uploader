@@ -99,8 +99,14 @@ public class ItrFolderPickerPlugin extends Plugin {
     @PluginMethod
     public void resetUsbFolders(PluginCall call) {
         executor.execute(() -> {
-            usb.reset();
-            call.resolve();
+            try {
+                usb.reset();
+                staged.clear();
+                if (!deleteRecursively(sessionsRoot())) throw new IOException("USB 임시 파일 삭제 실패");
+                call.resolve();
+            } catch (Exception error) {
+                call.reject("USB 폴더 접근 권한과 임시 파일을 확인해주세요.", "USB_RESET_FAILED", error);
+            }
         });
     }
 

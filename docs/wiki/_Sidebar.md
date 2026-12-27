@@ -10,7 +10,7 @@
 8. [HTTP API와 gRPC](08-API-and-gRPC.md)
 9. [설치와 운영](09-Deployment-and-Operations.md)
 10. [보안과 개인정보](10-Security-and-Privacy.md)
-11. [제품 키 관리](11-Product-Key-Operations.md)
+11. [사용자 계정 관리](11-User-Accounts.md)
 12. [소스 코드 안내](12-File-and-Module-Reference.md)
 13. [테스트와 문제 해결](13-Testing-Troubleshooting-and-History.md)
 

@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { TelegramInquiryNotifier } from "./telegram.js";
 
-test("Telegram Bot API로 전화번호와 차량번호가 포함된 문의 알림을 전송", async () => {
+test("Telegram Bot API로 차량번호 없이 전화번호와 내용만 담은 문의 알림을 전송", async () => {
   let requestedUrl = "";
   let requestedBody: Record<string, unknown> = {};
   const request: typeof fetch = async (input, init) => {
@@ -20,7 +20,7 @@ test("Telegram Bot API로 전화번호와 차량번호가 포함된 문의 알�
     id: "inquiry-1",
     type: "SUPPORT",
     contact: "01000000000",
-    vehicleNumber: "1234",
+    vehicleNumber: "",
     message: "업로드 오류 문의",
     createdAt: "2026-07-21T13:00:00.000Z",
   });
@@ -28,7 +28,7 @@ test("Telegram Bot API로 전화번호와 차량번호가 포함된 문의 알�
   assert.equal(requestedUrl, "https://api.telegram.org/bottest-bot-token/sendMessage");
   assert.equal(requestedBody.chat_id, "test-chat");
   assert.match(String(requestedBody.text), /전화번호: 01000000000/);
-  assert.match(String(requestedBody.text), /차량번호 뒤 4자리: 1234/);
+  assert.doesNotMatch(String(requestedBody.text), /차량번호/);
   assert.match(String(requestedBody.text), /업로드 오류 문의/);
 });
 
@@ -39,9 +39,9 @@ test("Telegram 오류 응답에서 Bot token을 예외 메시지로 노출하지
   await assert.rejects(
     notifier.sendInquiry({
       id: "inquiry-2",
-      type: "PURCHASE",
+      type: "SUPPORT",
       contact: "01000000000",
-      vehicleNumber: "1234",
+      vehicleNumber: "",
       message: "",
       createdAt: "2026-07-21T13:00:00.000Z",
     }),

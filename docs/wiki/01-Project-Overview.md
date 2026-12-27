@@ -19,4 +19,4 @@
 
 처음 설치하면 검사 모드가 기본값입니다. 기록을 실제로 제출하려면 **공단 전송 사용** 설정을 확인하세요. 이미 검사한 작업을 전송하려면 설정을 변경한 뒤 다시 접수합니다.
 
-[장치별 처리 흐름](03-End-to-End-Workflows.md) · [제품 키 관리](11-Product-Key-Operations.md) · [목차](Home.md)
+[장치별 처리 흐름](03-End-to-End-Workflows.md) · [사용자 계정 관리](11-User-Accounts.md) · [목차](Home.md)

@@ -8,7 +8,6 @@ export interface ServerConfig {
   databasePath: string;
   uploadMaxBytes: number;
   corsOrigins: string[];
-  bootstrapKey: string;
   adminPasswordHash?: string;
   adminTotpSecret?: string;
   adminAllowedCidrs: string[];
@@ -69,7 +68,6 @@ export function loadConfig(
       env.ETAS_CORS_ORIGINS ??
         "https://localhost,capacitor://localhost,http://localhost:5173,http://127.0.0.1:5173",
     ),
-    bootstrapKey: required(env.ETAS_BOOTSTRAP_KEY, "ETAS_BOOTSTRAP_KEY"),
     adminPasswordHash: optional(env.ETAS_ADMIN_PASSWORD_HASH),
     adminTotpSecret: optional(env.ETAS_ADMIN_TOTP_SECRET),
     adminAllowedCidrs: csv(

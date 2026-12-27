@@ -4,7 +4,6 @@ import test from "node:test";
 import { loadConfig } from "./config.js";
 
 const baseEnv: NodeJS.ProcessEnv = {
-  ETAS_BOOTSTRAP_KEY: "bootstrap-test",
   ETAS_MASTER_KEY: "11".repeat(32),
   ETAS_PUBLIC_URL: "https://etas.test",
 };

@@ -13,7 +13,7 @@ pnpm install --frozen-lockfile
 pnpm admin:credentials
 ```
 
-- `ETAS_MASTER_KEY`에는 독립적으로 생성한 32바이트 키를, `ETAS_BOOTSTRAP_KEY`에는 별도의 임의 값을 설정합니다. 관리자 비밀번호와 TOTP 등록 정보는 안전한 저장소에서 관리합니다.
+- `ETAS_MASTER_KEY`에는 독립적으로 생성한 32바이트 키를 설정합니다. 기존 서버는 원래 키를 유지합니다. 관리자 비밀번호와 TOTP 등록 정보는 안전한 저장소에서 관리합니다.
 - `ETAS_PUBLIC_URL`에는 사용자가 접속할 HTTPS 주소를 입력합니다. 예시는 `https://uploader.example.org`입니다.
 - 서비스 운영자, 개인정보 담당자, 처리 역할과 동의 관련 항목은 실제 운영 조건을 확인한 뒤 입력합니다.
 - `ETAS_AGENT_ADDRESS`에는 에이전트 주소를 지정합니다. 아래 예시는 `192.0.2.20:50051`입니다. Compose에서 최종 적용할 주소도 확인하세요.
@@ -54,10 +54,10 @@ docker compose -f compose.yaml -f compose.tls.yaml up -d --build
 docker compose -f compose.yaml -f compose.tls.yaml ps
 ```
 
-HTTPS 프록시를 설정하고 `/health`와 `/ready`를 확인합니다. 관리자 화면은 허용된 관리망에서만 열리는지 점검합니다. 처음에는 검사 전용 모드로 장치마다 샘플을 접수하고 Windows 결과를 확인하세요.
+HTTPS 프록시를 설정하고 `/health`와 `/ready`를 확인합니다. 허용한 관리망에서 `/admin`에 접속해 [사용자 계정을 발급](11-User-Accounts.md)합니다. 처음에는 검사 전용 모드로 접수하고 Windows 결과를 확인하세요.
 
 ## 5. Android 배포
 
-`app/package.json`의 버전과 Android 버전 코드를 올립니다. `v1.2.0` 형식의 태그가 릴리스 워크플로를 실행하므로 서명 키, 대상 저장소와 자동 테스트를 먼저 확인하세요. 업데이트에는 서명된 `eTAS-uploader.apk`와 `android-update.json`이 함께 필요합니다.
+`app/package.json`의 버전과 Android 버전 코드를 올립니다. `v1.2.1` 형식의 태그가 릴리스 워크플로를 실행하므로 서명 키, 대상 저장소와 자동 테스트를 먼저 확인하세요. 업데이트에는 서명된 `eTAS-uploader.apk`와 `android-update.json`이 함께 필요합니다.
 
 [보안과 개인정보](10-Security-and-Privacy.md) · [테스트와 문제 해결](13-Testing-Troubleshooting-and-History.md) · [목차](Home.md)

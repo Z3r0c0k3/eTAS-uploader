@@ -1,20 +1,25 @@
+import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { APP_SESSION_DAYS } from "./domain.js";
+import { AppError } from "./app-error.js";
 import type {
   AccountRecord,
+  AppUserRecord,
   DeviceType,
   DeviceRecord,
   InquiryRecord,
   InquiryType,
-  RegistrationKeyRecord,
   SubmissionRecord,
   SubmissionState,
   SubmitMode,
 } from "./domain.js";
 
 type Row = Record<string, string | number | null>;
+
+const APP_SESSION_MS = APP_SESSION_DAYS * 24 * 60 * 60 * 1_000;
 
 const ACCOUNT_COLUMNS = `
   id TEXT PRIMARY KEY,
@@ -55,7 +60,6 @@ export interface AdminTablePage {
 
 const ADMIN_TABLES = [
   "devices",
-  "device_registration_keys",
   "accounts",
   "submissions",
   "result_links",
@@ -122,6 +126,19 @@ export class AppDatabase {
         name TEXT NOT NULL,
         token_hash TEXT NOT NULL UNIQUE,
         created_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS app_users (
+        id TEXT PRIMARY KEY,
+        username TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK (length(trim(username)) > 0),
+        password_hash TEXT NOT NULL CHECK (length(password_hash) > 0),
+        device_id TEXT NOT NULL UNIQUE REFERENCES devices(id),
+        active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+        created_at TEXT NOT NULL,
+        last_login_at TEXT NOT NULL DEFAULT '',
+        session_token_hash TEXT UNIQUE,
+        session_expires_at TEXT,
+        CHECK ((session_token_hash IS NULL) = (session_expires_at IS NULL))
       );
 
       CREATE TABLE IF NOT EXISTS device_registration_keys (
@@ -400,156 +417,122 @@ export class AppDatabase {
       .get(deviceId, documentType, version) !== undefined;
   }
 
+  listAppUsers(): AppUserRecord[] {
+    const users = this.db.prepare(
+      `SELECT id, username, active, created_at, last_login_at
+       FROM app_users ORDER BY username`,
+    ).all() as Row[];
+    return users.map(appUserFromRow);
+  }
+
+  listUnassignedDevices(): DeviceRecord[] {
+    const devices = this.db.prepare(
+      `SELECT d.id, d.name, d.created_at FROM devices d
+       WHERE NOT EXISTS (SELECT 1 FROM app_users u WHERE u.device_id = d.id)
+       ORDER BY d.created_at, d.id`,
+    ).all() as Row[];
+    return devices.map(deviceFromRow);
+  }
+
+  createAppUser(input: {
+    username: string;
+    passwordHash: string;
+    legacyDeviceId?: string;
+  }): AppUserRecord {
+    const id = randomUUID();
+    const username = input.username.trim().toLowerCase();
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      if (this.db.prepare("SELECT 1 FROM app_users WHERE username = ?").get(username)) {
+        throw new AppError(409, "USERNAME_TAKEN", "이미 사용 중인 아이디입니다");
+      }
+      let deviceId = input.legacyDeviceId;
+      if (deviceId === undefined) {
+        deviceId = randomUUID();
+        // The old, non-null devices.token_hash column no longer authorizes requests.
+        this.createDevice({ id: deviceId, name: username, tokenHash: `unused:${deviceId}` });
+      } else {
+        const available = this.db.prepare(
+          `SELECT 1 FROM devices d WHERE d.id = ?
+           AND NOT EXISTS (SELECT 1 FROM app_users u WHERE u.device_id = d.id)`,
+        ).get(deviceId);
+        if (!available) {
+          throw new AppError(409, "LEGACY_DEVICE_UNAVAILABLE", "해당 기기를 찾을 수 없거나 이미 계정에 연결되어 있습니다");
+        }
+      }
+      const user = this.db.prepare(
+        `INSERT INTO app_users(id, username, password_hash, device_id, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         RETURNING id, username, active, created_at, last_login_at`,
+      ).get(id, username, input.passwordHash, deviceId, timestamp()) as Row;
+      const record = appUserFromRow(user);
+      this.db.exec("COMMIT");
+      return record;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  findAppUserForLogin(username: string): (AppUserRecord & { passwordHash: string }) | undefined {
+    const row = this.db.prepare(
+      `SELECT id, username, active, created_at, last_login_at, password_hash
+       FROM app_users WHERE username = ?`,
+    ).get(username.trim()) as Row | undefined;
+    return row ? { ...appUserFromRow(row), passwordHash: string(row, "password_hash") } : undefined;
+  }
+
+  startAppSession(id: string, expectedPasswordHash: string, tokenHash: string): DeviceRecord | undefined {
+    if (!tokenHash) return undefined;
+    const now = Date.now();
+    // Compare again when replacing the single session: the password may have changed during verification.
+    const user = this.db.prepare(
+      `UPDATE app_users SET session_token_hash = ?, session_expires_at = ?, last_login_at = ?
+       WHERE id = ? AND active = 1 AND password_hash = ?
+       RETURNING device_id AS id, username AS name,
+         (SELECT created_at FROM devices WHERE id = app_users.device_id) AS created_at`,
+    ).get(
+      tokenHash,
+      new Date(now + APP_SESSION_MS).toISOString(),
+      new Date(now).toISOString(),
+      id,
+      expectedPasswordHash,
+    ) as Row | undefined;
+    return user ? deviceFromRow(user) : undefined;
+  }
+
   findDeviceByTokenHash(tokenHash: string): DeviceRecord | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT d.id, d.name, d.created_at
-         FROM devices d
-         LEFT JOIN device_registration_keys k ON k.device_id = d.id
-         WHERE d.token_hash = ? AND (k.id IS NULL OR k.active = 1)`,
-      )
-      .get(tokenHash) as Row | undefined;
+    const row = this.db.prepare(
+      `SELECT d.id, u.username AS name, d.created_at FROM devices d
+       JOIN app_users u ON u.device_id = d.id
+       WHERE u.session_token_hash = ? AND u.active = 1 AND u.session_expires_at > ?`,
+    ).get(tokenHash, timestamp()) as Row | undefined;
     return row ? deviceFromRow(row) : undefined;
   }
 
-  isDeviceRegistrationDisabled(tokenHash: string): boolean {
-    return this.db
-      .prepare(
-        `SELECT 1 FROM devices d
-         JOIN device_registration_keys k ON k.device_id = d.id
-         WHERE d.token_hash = ? AND k.active = 0`,
-      )
-      .get(tokenHash) !== undefined;
+  endAppSession(tokenHash: string): void {
+    this.db.prepare(
+      `UPDATE app_users SET session_token_hash = NULL, session_expires_at = NULL
+       WHERE session_token_hash = ?`,
+    ).run(tokenHash);
   }
 
-  createRegistrationKey(input: {
-    id: string;
-    vehicleNumber: string;
-    keyHash: string;
-  }): RegistrationKeyRecord | undefined {
-    if (
-      this.db
-        .prepare("SELECT 1 FROM device_registration_keys WHERE vehicle_number = ?")
-        .get(input.vehicleNumber)
-    ) {
-      return undefined;
-    }
-    const now = timestamp();
-    this.db
-      .prepare(
-        `INSERT INTO device_registration_keys(
-          id, vehicle_number, key_hash, active, claimed_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 1, '', ?, ?)`,
-      )
-      .run(input.id, input.vehicleNumber, input.keyHash, now, now);
-    return this.getRegistrationKey(input.id);
-  }
-
-  listRegistrationKeys(): RegistrationKeyRecord[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT id, vehicle_number, device_id, active, claimed_at, created_at, updated_at
-           FROM device_registration_keys ORDER BY vehicle_number`,
-        )
-        .all() as Row[]
-    ).map(registrationKeyFromRow);
-  }
-
-  findRegistrationKeyForClaim(
-    vehicleNumber: string,
-    keyHash: string,
-  ): RegistrationKeyRecord | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT id, vehicle_number, device_id, active, claimed_at, created_at, updated_at
-         FROM device_registration_keys WHERE vehicle_number = ? AND key_hash = ?`,
-      )
-      .get(vehicleNumber, keyHash) as Row | undefined;
-    return row ? registrationKeyFromRow(row) : undefined;
-  }
-
-  claimRegistrationKey(input: {
-    registrationKeyId: string;
-    deviceId: string;
-    vehicleNumber: string;
-    tokenHash: string;
-  }): DeviceRecord | undefined {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const registration = this.db
-        .prepare(
-          `SELECT device_id FROM device_registration_keys
-           WHERE id = ? AND active = 1`,
-        )
-        .get(input.registrationKeyId) as Row | undefined;
-      if (!registration) {
-        this.db.exec("ROLLBACK");
-        return undefined;
-      }
-
-      const now = timestamp();
-      const existingDeviceId = text(registration.device_id);
-      const deviceId = existingDeviceId || input.deviceId;
-      if (existingDeviceId) {
-        this.db
-          .prepare("UPDATE devices SET name = ?, token_hash = ? WHERE id = ?")
-          .run(input.vehicleNumber, input.tokenHash, deviceId);
-      } else {
-        this.db
-          .prepare("INSERT INTO devices(id, name, token_hash, created_at) VALUES (?, ?, ?, ?)")
-          .run(deviceId, input.vehicleNumber, input.tokenHash, now);
-      }
-      this.db
-        .prepare(
-          `UPDATE device_registration_keys
-           SET device_id = ?, claimed_at = ?, updated_at = ? WHERE id = ?`,
-        )
-        .run(deviceId, now, now, input.registrationKeyId);
-      this.db.exec("COMMIT");
-      return this.getDevice(deviceId);
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
-  }
-
-  setRegistrationKeyActive(id: string, active: boolean): RegistrationKeyRecord | undefined {
-    const result = this.db
-      .prepare("UPDATE device_registration_keys SET active = ?, updated_at = ? WHERE id = ?")
-      .run(active ? 1 : 0, timestamp(), id);
-    return result.changes ? this.getRegistrationKey(id) : undefined;
-  }
-
-  reissueRegistrationKey(input: {
-    id: string;
-    keyHash: string;
-    revokedTokenHash: string;
-  }): RegistrationKeyRecord | undefined {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const current = this.getRegistrationKey(input.id);
-      if (!current) {
-        this.db.exec("ROLLBACK");
-        return undefined;
-      }
-      if (current.deviceId) {
-        this.db
-          .prepare("UPDATE devices SET token_hash = ? WHERE id = ?")
-          .run(input.revokedTokenHash, current.deviceId);
-      }
-      this.db
-        .prepare(
-          `UPDATE device_registration_keys
-           SET key_hash = ?, active = 1, claimed_at = '', updated_at = ? WHERE id = ?`,
-        )
-        .run(input.keyHash, timestamp(), input.id);
-      this.db.exec("COMMIT");
-      return this.getRegistrationKey(input.id);
-    } catch (error) {
-      this.db.exec("ROLLBACK");
-      throw error;
-    }
+  updateAppUser(id: string, changes: { active?: boolean; passwordHash?: string }): AppUserRecord | undefined {
+    const revoke = changes.active === false || changes.passwordHash !== undefined;
+    const row = this.db.prepare(
+      `UPDATE app_users SET active = COALESCE(?, active), password_hash = COALESCE(?, password_hash),
+         session_token_hash = CASE WHEN ? THEN NULL ELSE session_token_hash END,
+         session_expires_at = CASE WHEN ? THEN NULL ELSE session_expires_at END
+       WHERE id = ?
+       RETURNING id, username, active, created_at, last_login_at`,
+    ).get(
+      changes.active === undefined ? null : Number(changes.active),
+      changes.passwordHash ?? null,
+      Number(revoke),
+      Number(revoke),
+      id,
+    ) as Row | undefined;
+    return row ? appUserFromRow(row) : undefined;
   }
 
   createInquiry(input: {
@@ -587,23 +570,6 @@ export class AppDatabase {
   purgeExpiredInquiries(retentionDays: number): number {
     const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1_000).toISOString();
     return Number(this.db.prepare("DELETE FROM inquiries WHERE created_at < ?").run(cutoff).changes);
-  }
-
-  private getDevice(id: string): DeviceRecord | undefined {
-    const row = this.db
-      .prepare("SELECT id, name, created_at FROM devices WHERE id = ?")
-      .get(id) as Row | undefined;
-    return row ? deviceFromRow(row) : undefined;
-  }
-
-  private getRegistrationKey(id: string): RegistrationKeyRecord | undefined {
-    const row = this.db
-      .prepare(
-        `SELECT id, vehicle_number, device_id, active, claimed_at, created_at, updated_at
-         FROM device_registration_keys WHERE id = ?`,
-      )
-      .get(id) as Row | undefined;
-    return row ? registrationKeyFromRow(row) : undefined;
   }
 
   createAccount(input: {
@@ -700,7 +666,8 @@ export class AppDatabase {
 
   private migrateAccountsToDevices(): void {
     const columns = this.db.prepare("PRAGMA table_info(accounts)").all() as Row[];
-    if (!columns.some((column) => column.name === "device_id")) {
+    const legacyAccounts = !columns.some((column) => column.name === "device_id");
+    if (legacyAccounts) {
       this.db.exec("ALTER TABLE accounts ADD COLUMN device_id TEXT REFERENCES devices(id)");
     }
     const schema = this.db.prepare("SELECT sql FROM sqlite_master WHERE name = 'accounts'").get();
@@ -744,7 +711,11 @@ export class AppDatabase {
         .prepare("SELECT DISTINCT device_id FROM submissions WHERE account_id = ? ORDER BY device_id")
         .all(account.id) as Row[];
       const inferred = candidates.length === 1 ? candidates[0]?.device_id : undefined;
-      const fallback = devices.length === 1 && accounts.length === 1 ? devices[0]?.id : undefined;
+      // Only the original migration can infer ownership from a single device.
+      // A newly provisioned user must never inherit an unassigned account on restart.
+      const fallback = legacyAccounts && devices.length === 1 && accounts.length === 1
+        ? devices[0]?.id
+        : undefined;
       const deviceId = typeof inferred === "string" ? inferred : typeof fallback === "string" ? fallback : undefined;
       if (!deviceId || usedDevices.has(deviceId)) continue;
       this.db.prepare("UPDATE accounts SET device_id = ? WHERE id = ?").run(deviceId, account.id);
@@ -1092,6 +1063,7 @@ export class AppDatabase {
       this.db.prepare("DELETE FROM submissions WHERE device_id = ?").run(deviceId);
       this.db.prepare("DELETE FROM accounts WHERE device_id = ?").run(deviceId);
       this.db.prepare("DELETE FROM privacy_consents WHERE device_id = ?").run(deviceId);
+      this.db.prepare("DELETE FROM app_users WHERE device_id = ?").run(deviceId);
       this.db
         .prepare(
           `UPDATE device_registration_keys
@@ -1136,13 +1108,14 @@ export class AppDatabase {
       );
   }
 
-  findResultLinkCipher(tokenHash: string): string | undefined {
+  findResultLinkCipher(tokenHash: string, deviceId: string): string | undefined {
     const row = this.db
       .prepare(
-        `SELECT payload_cipher FROM result_links
-         WHERE token_hash = ? AND expires_at > ?`,
+        `SELECT r.payload_cipher FROM result_links r
+         JOIN submissions s ON s.id = r.submission_id
+         WHERE r.token_hash = ? AND s.device_id = ? AND r.expires_at > ?`,
       )
-      .get(tokenHash, timestamp()) as Row | undefined;
+      .get(tokenHash, deviceId, timestamp()) as Row | undefined;
     return row ? string(row, "payload_cipher") : undefined;
   }
 
@@ -1236,15 +1209,13 @@ function accountFromRow(row: Row): AccountRecord {
   };
 }
 
-function registrationKeyFromRow(row: Row): RegistrationKeyRecord {
+function appUserFromRow(row: Row): AppUserRecord {
   return {
     id: string(row, "id"),
-    vehicleNumber: string(row, "vehicle_number"),
-    deviceId: string(row, "device_id"),
+    username: string(row, "username"),
     active: number(row, "active") === 1,
-    claimedAt: string(row, "claimed_at"),
     createdAt: string(row, "created_at"),
-    updatedAt: string(row, "updated_at"),
+    lastLoginAt: string(row, "last_login_at"),
   };
 }
 

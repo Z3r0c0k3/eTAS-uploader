@@ -34,34 +34,56 @@ export interface PrivacyStatus {
 }
 
 export function normalizeServerUrl(value: string): string {
-  const normalized = value.trim().replace(/\/+$/, "");
-  if (!/^https?:\/\//i.test(normalized)) {
-    throw new Error("서버 주소는 http:// 또는 https://로 시작해야 합니다");
+  const invalid = new ApiError(0, "INVALID_SERVER_URL", "서버 주소를 확인해주세요. 보안을 위해 HTTPS 주소가 필요합니다.");
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    throw invalid;
   }
-  return normalized;
+  const localDev = import.meta.env.DEV && url.protocol === "http:"
+    && ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  if ((!localDev && url.protocol !== "https:") || url.username || url.password || url.search || url.hash) throw invalid;
+  return url.href.replace(/\/+$/, "");
 }
 
-export async function registerDevice(input: {
+export async function login(input: {
   serverUrl: string;
-  productKey: string;
-  vehicleNumber: string;
+  username: string;
+  password: string;
   privacyVersion: string;
   locationTermsVersion: string;
-}): Promise<{ token: string }> {
-  return jsonRequest(`${normalizeServerUrl(input.serverUrl)}/v1/devices/register`, {
+}) {
+  const url = `${normalizeServerUrl(input.serverUrl)}/v1/auth/login`;
+  const reply = await jsonRequest<{ device: { id: string; name: string; createdAt: string }; token: string }>(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({
-      productKey: input.productKey,
-      // 서버를 먼저 배포하지 못한 경우에도 기존 API와 연결된다.
-      registrationKey: input.productKey,
-      vehicleNumber: input.vehicleNumber,
+      username: input.username.trim().toLowerCase(),
+      password: input.password,
       privacyAccepted: true,
       locationAccepted: true,
       privacyVersion: input.privacyVersion,
       locationTermsVersion: input.locationTermsVersion,
     }),
   });
+  if (!reply?.device?.name || !reply.token) throw new Error("로그인 응답을 확인할 수 없습니다.");
+  return reply;
+}
+
+export async function logout(serverUrl: string, token: string): Promise<void> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+  try {
+    await jsonRequest(`${normalizeServerUrl(serverUrl)}/v1/auth/logout`, {
+      method: "POST",
+      headers: { ...authorization(token), "content-type": "application/json" },
+      body: "{}",
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function getPrivacyConfig(serverUrl: string): Promise<PrivacyConfig> {
@@ -121,8 +143,7 @@ export async function createAccount(
   return jsonRequest(`${serverUrl}/v1/accounts`, {
     method: "POST",
     headers: { ...authorization(token), "content-type": "application/json" },
-    // 구버전 서버와의 배포 순서 호환용 값이다. 최신 서버에서는 무시된다.
-    body: JSON.stringify({ ...input, businessNumber: "0000000000" }),
+    body: JSON.stringify(input),
   });
 }
 
@@ -140,8 +161,7 @@ export async function updateAccount(
   return jsonRequest(`${serverUrl}/v1/accounts/${encodeURIComponent(accountId)}`, {
     method: "PUT",
     headers: { ...authorization(token), "content-type": "application/json" },
-    // 구버전 서버와의 배포 순서 호환용 값이다. 최신 서버에서는 무시된다.
-    body: JSON.stringify({ ...input, businessNumber: "0000000000" }),
+    body: JSON.stringify(input),
   });
 }
 
@@ -177,13 +197,15 @@ export async function checkServer(serverUrl: string): Promise<{ ok: boolean; age
 }
 
 async function jsonRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+  // Also validate URLs restored from earlier installations before sending any credentials or files.
+  const endpoint = normalizeServerUrl(url);
   let response: Response;
   try {
-    response = await fetch(url, init);
+    response = await fetch(endpoint, { ...init, redirect: "error", cache: "no-store" });
   } catch {
     throw new ApiError(0, "NETWORK_ERROR", "서버에 연결할 수 없습니다. 인터넷과 서버 주소를 확인해주세요.");
   }
-  const body = (await response.json().catch(() => ({}))) as T & ErrorEnvelope;
+  const body = ((await response.json().catch(() => ({}))) ?? {}) as T & ErrorEnvelope;
   if (!response.ok) {
     if (response.status === 404 && url.includes("/v1/itr-archives")) {
       throw new ApiError(

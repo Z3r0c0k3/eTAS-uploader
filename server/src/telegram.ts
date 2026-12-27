@@ -35,12 +35,10 @@ export class TelegramInquiryNotifier implements InquiryNotifier {
 }
 
 function inquiryMessage(inquiry: InquiryRecord): string {
-  const type = inquiry.type === "PURCHASE" ? "무료 제품 키 발급" : "서비스 문의";
   return [
     "[eTAS 새 문의]",
-    `유형: ${type}`,
+    "유형: 서비스 문의",
     `전화번호: ${inquiry.contact}`,
-    `차량번호 뒤 4자리: ${inquiry.vehicleNumber}`,
     `내용: ${inquiry.message || "없음"}`,
     `접수시각: ${inquiry.createdAt}`,
     `문의 ID: ${inquiry.id}`,

@@ -1,6 +1,6 @@
 # GitHub Releases로 Android 앱 업데이트하기
 
-앱 ID는 `kr.zerocoke.etasuploader`다. [워크플로](../.github/workflows/android-release.yml)는 `v1.2.0` 형태의 새 태그를 푸시하면 테스트와 빌드, 서명, 공개 릴리스 생성을 순서대로 실행한다. 앱에는 GitHub 인증 정보가 들어가지 않는다.
+앱 ID는 `kr.zerocoke.etasuploader`다. [워크플로](../.github/workflows/android-release.yml)는 `v1.2.1` 형태의 새 태그를 푸시하면 테스트와 빌드, 서명, 공개 릴리스 생성을 순서대로 실행한다. 앱에는 GitHub 인증 정보가 들어가지 않는다.
 
 ## 배포 저장소 정하기
 
@@ -15,7 +15,7 @@
 
 ## 최초 한 번 준비할 서명 키
 
-이미 배포한 앱에 덮어쓰려면 같은 앱 서명 키를 사용한다. 기존 키가 있으면 해당 키스토어를 사용한다. 새 키를 쓰면 기존 서명이 다른 디버그 앱에서는 바로 업데이트할 수 없다. 기존 앱을 지우면 휴대폰의 설정과 토큰도 사라진다. 재등록 수단과 제품 키를 먼저 확인한다.
+이미 배포한 앱을 업데이트할 때는 같은 키로 서명한다. 서명이 다르면 앱을 덮어쓸 수 없다. 앱을 지우면 로그인 정보와 USB 폴더 권한이 사라지므로 먼저 앱 ID와 재로그인 방법을 확인한다.
 
 처음 배포하고 기존 키가 없을 때만 다음 예시를 사용한다. 개인 키와 비밀번호는 소스 저장소 밖에 생성하고 각각 안전한 곳에 백업한다. `keytool`은 JDK 21에 포함된다.
 
@@ -38,12 +38,12 @@ gh secret set ANDROID_KEY_PASSWORD
 
 ## 태그 하나로 배포하기
 
-1. [app/package.json](../app/package.json)의 `version`과 `androidVersionCode`를 함께 올린다. 초기값은 `1.2.0`과 `3`이다. 다음 릴리스 예시는 `1.2.1`과 `4`다. 앱은 숫자 코드로 새 버전을 판단한다.
+1. [app/package.json](../app/package.json)의 `version`과 `androidVersionCode`를 함께 올린다. 예를 들어 `1.2.1`과 `4` 다음 릴리스에는 `1.2.2`와 `5`를 사용한다. 앱은 숫자 코드로 새 버전을 판단한다.
 2. 앱과 워크플로가 들어간 커밋을 검토하고 소스 저장소에 푸시한다. 해당 커밋에서 아래처럼 태그를 만든다.
 
 ```sh
-git tag v1.2.0
-git push origin v1.2.0
+git tag v1.2.1
+git push origin v1.2.1
 ```
 
 3. **Actions → Android release**에서 성공을 확인한다. [검증 스크립트](../.github/scripts/android-release.mjs)는 태그, 패키지명, 디버그 여부와 버전을 확인한다. 이전 정식 릴리스에 버전 정보가 있으면 더 큰 `androidVersionCode`를 요구한다. 같은 태그의 릴리스나 초안이 존재하면 덮어쓰지 않는다.

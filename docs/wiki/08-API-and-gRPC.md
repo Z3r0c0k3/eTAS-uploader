@@ -1,17 +1,18 @@
 # HTTP API와 gRPC
 
-## 등록과 계정
+## 로그인과 계정
 
 | 요청 | 동작 |
 |---|---|
 | `GET /v1/privacy/config` | 동의 문서 버전과 운영 준비 정보 조회 |
-| `POST /v1/devices/register` | 차량번호 뒤 네 자리, 제품 키와 동의 정보로 기기 등록 |
+| `POST /v1/auth/login` | 관리자가 발급한 아이디·비밀번호와 동의 정보로 로그인 |
+| `POST /v1/auth/logout` | 현재 세션 종료 |
 | `GET /v1/privacy/status` · `POST /v1/privacy/consents` | 동의 상태 조회와 갱신 |
 | `GET /v1/accounts` · `POST /v1/accounts` | 공단 계정 조회와 등록 |
 | `PUT /v1/accounts/:id` | 로그인 정보와 장치 종류 변경 |
-| `DELETE /v1/devices/me` | 해당 기기의 서버 데이터 삭제 요청 |
+| `DELETE /v1/devices/me` | 앱 계정과 서버 데이터 삭제 요청 |
 
-기기 등록 응답의 토큰은 이후 인증이 필요한 요청의 `Authorization` 헤더에 Bearer 방식으로 전달합니다.
+로그인 응답의 세션값은 이후 요청의 `Authorization` 헤더에 Bearer 방식으로 전달합니다. 최대 유효기간은 로그인 시점부터 150일입니다. 계정별로 가장 최근의 로그인만 유효합니다.
 
 ## 운행기록 접수
 
@@ -27,8 +28,8 @@
 
 ## 관리자와 문의
 
-- `POST /v1/public/inquiries`에서 문의와 제품 키 발급 요청을 받습니다.
-- 관리자는 `POST /admin/login`으로 인증하고 `/admin/api/product-keys`, `/admin/api/inquiries`, `/admin/api/database` 하위 경로를 사용합니다. 변경 요청에는 세션과 CSRF 검증이 적용됩니다.
+- `POST /v1/public/inquiries`에서 서비스 문의를 받습니다. 계정은 관리자가 발급합니다.
+- 관리자는 `POST /admin/login`으로 인증하고 `/admin/api/users`, `/admin/api/inquiries`, `/admin/api/database` 하위 경로를 사용합니다. 변경 요청에는 세션과 CSRF 검증이 적용됩니다.
 
 ## 에이전트 계약
 

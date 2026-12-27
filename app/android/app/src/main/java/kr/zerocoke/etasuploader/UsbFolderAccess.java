@@ -205,9 +205,11 @@ final class UsbFolderAccess {
         }
     }
 
-    void reset() {
+    synchronized void reset() {
+        // Ignore an attach queued for the previous user until this USB device is reconnected.
+        pending = null;
         for (Object uri : folders.getAll().values()) release((String) uri);
-        folders.edit().clear().apply();
+        if (!folders.edit().clear().commit()) throw new IllegalStateException("USB 폴더 설정 삭제 실패");
     }
 
     private void release(String uri) {

@@ -1,8 +1,8 @@
 {
   "name": "etas-uploader-app",
   "private": true,
-  "version": "1.2.0",
-  "androidVersionCode": 3,
+  "version": "1.2.1",
+  "androidVersionCode": 4,
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "scripts": {

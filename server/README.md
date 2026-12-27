@@ -11,12 +11,12 @@ Node.js 22+, TypeScript, Fastify, SQLite로 구현한 백엔드다. Android·iOS
 
 ## 현재 구현 범위
 
-- 관리자의 차량별 제품 키 수동 발급, 이용 중지, 무료 분실 재발급
-- 차량번호 뒤 4자리와 제품 키를 매칭한 다중 기기 등록 및 기기별 Bearer 토큰 인증
-- 기존 제품 키를 이용한 무료 기기 이전(이전 기기 토큰 즉시 폐기)
-- 기기별 공단 계정 1개 등록·조회·변경
+- 관리자가 허가한 사용자에게만 앱 ID와 비밀번호 발급. 공개 회원가입과 제품 키 등록은 지원하지 않는다.
+- 한 ID에 한 세션만 허용하며 마지막 로그인부터 최대 150일간 유지
+- 신규 로그인, 사용자 비활성화, 비밀번호 재설정, 로그아웃 시 이전 세션 무효화
+- 사용자별 공단 계정 한 개를 등록·조회·변경
 - `/admin` 웹 화면과 비밀번호 + TOTP 2단계 관리자 인증
-  - 비밀번호 AES-256-GCM 암호화 저장
+  - 앱 비밀번호는 scrypt 해시로, 공단 비밀번호는 AES-256-GCM 암호문으로 저장
   - API 응답과 로그에 비밀번호 미노출
 - 단일 `.DTR` 또는 `.d20` multipart 접수, 원본 저장, 크기·SHA-256 기록
 - GNC-2000의 여러 D20 원본을 ZIP 한 개로 접수해 Windows에서 함께 변환
@@ -28,9 +28,9 @@ Node.js 22+, TypeScript, Fastify, SQLite로 구현한 백엔드다. Android·iOS
 - 변환 파일, 검증 집계, 최종 전송 성공/실패 집계 조회
 - 구버전 호환용 결과 링크 API 유지. 새 앱은 접수 후 결과를 조회하지 않으며 에이전트의 결과 링크 수집 기본값도 꺼져 있다.
 - 서버와 Windows 에이전트 상태 확인
-- 모바일·PC 반응형 서비스 소개, 무료 제품 키 발급 요청, 문의 페이지
-- 전화번호·차량번호 필수 문의, 90일 보관, 관리자 확인·삭제와 Telegram 알림
-- 제품 키·문의·SQLite 행 CRUD를 한 화면에서 처리하는 내부망 전용 통합 `/admin`
+- 모바일·PC 서비스 소개와 문의 페이지
+- 문의 시 전화번호와 문의 내용 수집, 90일 보관, 관리자 확인·삭제와 선택적 Telegram 알림
+- 사용자 계정·문의·허용된 SQLite 테이블을 관리하는 내부망 전용 `/admin`
 - Capacitor 앱과 로컬 웹 개발 주소만 허용하는 CORS 설정
 
 ## 실행
@@ -47,17 +47,16 @@ cp config.example.env .env
 
 ```bash
 openssl rand -hex 32
-openssl rand -base64 48
 ```
 
-첫 번째 값을 `ETAS_MASTER_KEY`, 두 번째 값을 `ETAS_BOOTSTRAP_KEY`에 넣는다. `.env`는 커밋하지 않는다.
+생성한 값을 `ETAS_MASTER_KEY`에 넣는다. 기존 서버는 원래 키를 유지한다. `.env`는 커밋하지 않는다.
 
 `ETAS_OPERATOR_NAME`, `ETAS_REPRESENTATIVE_NAME`, `ETAS_OPERATOR_ADDRESS`,
 `ETAS_PRIVACY_OFFICER`, `ETAS_PRIVACY_CONTACT`, `ETAS_SERVICE_PHONE`도 실제 운영자 정보로
 모두 설정해야 한다. 계약 구조에 맞는 `ETAS_PROCESSING_ROLE`도 설정하고, 위치정보법 대상 여부와
 공단 제공 항목을 서면 확인한 뒤에만 `ETAS_LOCATION_LEGAL_REVIEWED=true`,
 `ETAS_KOTSA_TRANSFER_CONFIRMED=true`로 바꾼다. 하나라도 비거나 false이거나
-`ETAS_AGENT_INSECURE=true`이면 `/ready`가 503을 반환하고 신규 기기 등록이 차단된다.
+`ETAS_AGENT_INSECURE=true`이면 `/ready`가 503을 반환하고 앱 로그인이 차단된다.
 
 웹 관리자용 비밀번호와 TOTP 비밀키는 다음 명령으로 생성한다.
 
@@ -70,9 +69,8 @@ pnpm admin:credentials
 Google Authenticator, 2FAS, 1Password 같은 인증 앱에는 TOTP 수동 입력 키 또는 출력된
 `otpauth://` URI를 등록한다. 두 환경변수 중 하나만 설정하면 서버가 안전하게 시작을 거부한다.
 
-제품 키는 무료로 운영하며 웹사이트의 발급 요청을 관리자가 확인한 뒤 `/admin`에서 수동 발급한다.
-원문 제품 키는 발급·재발급 응답에서만 반환되고 DB에는 단방향 해시만 저장되므로 발급 직후 반드시
-안전한 채널로 사용자에게 전달한다.
+허용된 관리망에서 `/admin`에 접속해 사용자별 로그인 ID와 비밀번호를 발급한다.
+운전자에게 관리자 인증 정보를 공유하지 않는다. [기존 기기 이전 방법](../docs/wiki/11-User-Accounts.md)도 확인한다.
 
 문의 알림용 Telegram bot을 `@BotFather`에서 만든 뒤 사용자가 bot에 먼저 메시지를 보낸다.
 `getUpdates` 응답의 `message.chat.id`를 확인해 두 값을 함께 `.env`에 넣는다. 둘 중 하나만 설정하면
@@ -111,7 +109,7 @@ Docker Engine과 Compose 플러그인을 설치한 호스트에서 저장소를 
 cd server
 cp config.example.env .env
 openssl rand -hex 32     # 출력값을 .env의 ETAS_MASTER_KEY에 입력
-openssl rand -base64 48  # 출력값을 .env의 ETAS_BOOTSTRAP_KEY에 입력
+pnpm admin:credentials   # 관리자 비밀번호와 인증 앱 등록 정보를 안전하게 보관하고 .env에 설정
 docker compose config --quiet
 docker compose up -d --build
 docker compose ps
@@ -208,10 +206,10 @@ ETAS_AGENT_KEY_PATH=/etc/etas/tls/server-client-key.pem
 
 서버 배포 후 내부망에서 `/admin`에 접속하면 다음 작업을 할 수 있다.
 
-- 차량번호 뒤 4자리별 제품 키 수동 발급 및 즉시 복사
-- 제품 키 사용 여부와 휴대폰 연결 상태 확인
-- 차량 이용 중지·재개
-- 제품 키 분실 시 무료 재발급 및 기존 토큰 폐기
+- 사용자별 앱 ID 발급과 기존 기기 자료 연결
+- 계정 상태 및 마지막 로그인 확인
+- 사용 중지 및 다시 활성화
+- 비밀번호 재설정과 기존 세션 해제
 - 허용된 운영 DB 테이블의 행 조회·추가·수정·삭제
 
 로그인에는 생성된 관리자 비밀번호와 인증 앱의 TOTP 6자리가 모두 필요하다. 로그인 세션은
@@ -222,7 +220,7 @@ TOTP 코드는 같은 30초 구간에서 재사용할 수 없고, 로그인 실�
 관리자 비밀번호 해시나 TOTP 키를 교체하고 서버를 재시작하면 기존 관리자 세션도 무효화된다.
 
 관리자 화면이 설정되지 않은 상태에서는 내부망의 `/admin`이 HTTP 503과 설정 안내만 반환한다.
-외부 IP의 `/admin`, `/admin/api/*`, `/v1/admin/*` 요청은 인증 화면을 보여주지 않고 HTTP 404로
+외부 IP의 `/admin`, `/admin/api/*` 요청은 인증 화면을 보여주지 않고 HTTP 404로
 처리한다. 리버스 프록시를 사용할 때는 해당 프록시의 실제 IP만 신뢰하도록 지정해야 한다.
 
 ```dotenv
@@ -235,8 +233,7 @@ ETAS_TRUST_PROXY_CIDRS에 전체 내부망을 넣지 말고 프록시 주소만 
 직접 관리하려면 허용된 관리 주소에서 백엔드의 /admin 경로에 접속한다.
 직접 HTTP 접속은 관리자 비밀번호와 세션이 LAN에서 암호화되지 않으므로 신뢰할 수 있는 관리망에서만
 짧게 사용하고, 외부에는 해당 포트를 공개하지 않는다.
-웹 관리자 인증이 설정되면 `x-bootstrap-key`만 사용하는 기존 `/v1/admin/*` API는 2단계 인증
-우회를 막기 위해 자동 비활성화된다.
+이전 `x-bootstrap-key` 관리 API와 기기 등록 API는 제거했다.
 
 ## 통합 DB CRUD
 
@@ -245,71 +242,40 @@ ETAS_TRUST_PROXY_CIDRS에 전체 내부망을 넣지 말고 프록시 주소만 
 삭제할 수 있다. 쓰기 요청은 기존 CSRF 검증을 거치며 테이블·열 이름은 서버의 허용 목록과 실제
 스키마로 검증한다.
 
-DB 직접 수정은 제품 키, 기기, 계정, 제출의 참조 관계나 암호화 데이터를 망가뜨릴 수 있다. 제품 키와
-문의는 같은 화면의 전용 메뉴를 우선 사용하고, DB 행을 직접 변경하기 전에는 Docker 볼륨을 백업한다.
+사용자 계정과 문의는 전용 메뉴로 관리한다. `app_users`는 DB 관리 메뉴에서 조회하거나 편집할 수 없다.
+다른 테이블의 행을 직접 변경하기 전에는 Docker 볼륨을 백업한다.
 접근 주소는 https://etas.example.org/admin이며, ETAS_ADMIN_ALLOWED_CIDRS에
 허용된 내부망에서만 응답한다.
 
-`devices.token_hash`, 제품 키 해시, `accounts.password_cipher`를 임의 수정하면 앱 인증이나 공단 계정
-복호화가 깨질 수 있다. 직접 CRUD는 장애 복구나 정밀 점검에만 사용한다.
+`accounts.password_cipher`를 직접 수정하면 공단 계정의 비밀번호를 복호화할 수 없게 된다.
+직접 CRUD는 장애 복구나 정밀 점검에만 사용한다.
 
 ## API 흐름
 
-### 1. 차량별 제품 키 관리
+### 1. 관리자 계정 발급 절차
 
-아래 API는 웹 관리자 인증을 아직 설정하지 않은 초기 복구 환경에서만 사용할 수 있다.
-운영 환경에서는 `/admin`을 사용한다. `ETAS_BOOTSTRAP_KEY`는 앱이나 기사에게 전달하지 않는다.
-원문 제품 키는 생성·재발급 응답에서만 반환되며 DB에는 해시만 저장한다.
+`/admin`의 **사용자 계정 발급**에서 ID와 비밀번호를 지정한다. ID는 영문 또는 숫자로 시작하는 3~32자이며 점, 밑줄, 하이픈을 허용하고 소문자로 저장한다. 비밀번호는 10~128자이며 앞뒤 공백도 구분한다.
 
-```bash
-curl -X POST http://127.0.0.1:3000/v1/admin/product-keys \
-  -H 'content-type: application/json' \
-  -H 'x-bootstrap-key: 관리자키' \
-  -d '{"vehicleNumber":"1234"}'
-```
+| 경로 | 용도 |
+|---|---|
+| `GET /admin/api/users` | 허용 계정과 아직 연결하지 않은 구형 기기 조회 |
+| `POST /admin/api/users` | `username`, `password`와 필요할 때만 `legacyDeviceId`로 사용자 발급 |
+| `PATCH /admin/api/users/:id` | `active` 또는 `password` 하나를 변경 |
 
-발급 현황 조회, 이용 중지·재개, 분실 재발급은 다음과 같다.
+관리자 로그인 세션을 사용하고 변경 시 `x-csrf-token`이 필요하다. 비밀번호는 응답에 포함하지 않는다.
 
-```bash
-curl -H 'x-bootstrap-key: 관리자키' \
-  http://127.0.0.1:3000/v1/admin/product-keys
+### 2. 앱 로그인과 로그아웃
 
-curl -X PATCH http://127.0.0.1:3000/v1/admin/product-keys/제품키ID \
-  -H 'content-type: application/json' \
-  -H 'x-bootstrap-key: 관리자키' \
-  -d '{"active":false}'
+1. `GET /v1/privacy/config`로 안내 문서 버전과 서버 준비 여부를 확인한다.
+2. 사용자가 두 안내를 확인하고 동의하면 `POST /v1/auth/login`에 `username`, `password`, `privacyAccepted`, `locationAccepted`, `privacyVersion`, `locationTermsVersion`을 보낸다. 성공 시 HTTP 200과 `device`, `token`을 받는다.
+3. 이후 앱은 `Authorization: Bearer <세션값>`으로 인증한다. 비밀번호는 저장하지 않는다. 세션은 로그인 후 150일이 지나면 만료되며 API 사용으로 연장되지 않는다. 계정별 한 개의 세션만 유효하다.
+4. `POST /v1/auth/logout`은 현재 세션을 폐기한다. 세션이 만료되거나 중지되면 인증 API가 HTTP 401을 반환하므로 저장된 정보를 지우고 다시 로그인한다.
 
-curl -X POST http://127.0.0.1:3000/v1/admin/product-keys/제품키ID/reissue \
-  -H 'x-bootstrap-key: 관리자키'
-```
+로그인 실패는 15분 동안 같은 ID에 8회, 같은 IP에 20회까지 허용한다. 한도를 넘으면 HTTP 429로 응답한다. 비밀번호 재설정과 사용자 중지는 기존 세션을 해제한다. 이미 서버가 접수한 작업은 취소하지 않는다.
 
-재발급하면 기존 휴대폰 토큰은 즉시 폐기된다. 새 휴대폰이 새 제품 키로 연결되면 기존 계정과 제출
-이력은 같은 차량에 그대로 이어진다. 이 기능은 제품 키를 분실했을 때만 사용한다. 휴대폰만 교체한
-경우에는 기존 제품 키로 무료 이전한다.
-
-### 2. 앱 기기 등록
-
-```bash
-curl -X POST http://127.0.0.1:3000/v1/devices/register \
-  -H 'content-type: application/json' \
-  -d '{
-    "vehicleNumber":"1234",
-    "productKey":"ETAS-발급값",
-    "privacyAccepted":true,
-    "locationAccepted":true,
-    "privacyVersion":"2026-12-14",
-    "locationTermsVersion":"2026-12-14"
-  }'
-```
-
-차량별 제품 키는 새 휴대폰에서 다시 사용할 수 있다. 재사용하면 같은 차량의 공단 계정과 제출
-이력은 유지되고 이전 휴대폰의 인증 토큰은 즉시 폐기된다. 응답의 `token`은 해당 앱의 보안 저장소에
-보관하며 서버 요청 인증에 사용한다. 구버전 호환을 위해 `registrationKey` 입력과
-`/registration-keys` 관리 경로도 당분간 유지한다.
-
-최신 개인정보·개인위치정보 동의가 없는 기존 기기는 계정과 제출 API가 HTTP 428을 반환한다.
-앱에서 두 문서를 확인하고 재동의하면 다시 사용할 수 있다. 앱의 `내 정보 및 서버 연결 삭제`는
-서버 계정·제출 이력·남은 원본과 기기 연결을 삭제하고 제품 키를 중지한다. 이미 공단으로 전송된
+기존 세션에 최신 동의가 없으면 공단 계정과 제출 API가 HTTP 428을 반환한다.
+앱에서 두 문서를 확인하고 재동의하면 다시 사용할 수 있다. **앱 계정과 내 정보 삭제**를 선택하면
+앱 로그인 계정, 공단 계정 연결, 제출 이력과 남은 원본을 삭제한다. 이미 공단으로 전송된
 자료는 한국교통안전공단의 권리행사 절차를 이용해야 한다.
 
 ## 개인정보·개인위치정보 운영
@@ -318,8 +284,8 @@ curl -X POST http://127.0.0.1:3000/v1/devices/register \
 - 서버/Windows 원본: 작업 종료 즉시 삭제, 장애 재시도 원본 최대 7일
 - 제출 이력과 Windows 작업 기록·실패 화면: 90일
 - 공단 결과 인증 링크: 7일
-- 제품 키·서비스 문의: 전화번호·차량번호 뒤 4자리·문의 내용, 서버 DB 90일
-- 문의 알림: 같은 내용을 Telegram Bot API로 전송하므로 처리방침과 동의문에 외부 전송 사실 표시
+- 서비스 문의는 전화번호와 문의 내용을 서버 DB에 90일 보관한다.
+- Telegram 알림을 설정하면 문의 정보가 전달되므로 처리방침과 동의문에서 외부 전송을 안내한다.
 
 정식 공개 전에는 [개인정보·개인위치정보 출시 검토서](../docs/privacy-legal-review.md)의 출시 차단
 항목을 전부 완료해야 한다. 특히 운수회사/운전자 사이의 적법한 처리 근거와 위치정보사업·
@@ -330,7 +296,7 @@ curl -X POST http://127.0.0.1:3000/v1/devices/register \
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/accounts \
   -H 'content-type: application/json' \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -d '{
     "alias":"테스트 차량",
     "etasUser":"공단아이디",
@@ -340,14 +306,14 @@ curl -X POST http://127.0.0.1:3000/v1/accounts \
 ```
 
 지원 장치 유형은 `ECO_DTG_1000`, `ITR_100L`, `GNC_2000`이다.
-각 기기는 공단 계정을 정확히 하나만 등록할 수 있으며 다른 기기의 계정은 조회하거나 제출에 사용할 수 없다.
+각 앱 ID는 공단 계정을 하나만 연결할 수 있다. 다른 사용자의 계정은 조회하거나 제출에 사용할 수 없다.
 
 기존 계정 변경은 전체 자격증명을 다시 입력하는 `PUT` 요청으로 처리한다. 비밀번호만 선택적으로 남겨두는 동작은 지원하지 않는다.
 
 ```bash
 curl -X PUT http://127.0.0.1:3000/v1/accounts/계정ID \
   -H 'content-type: application/json' \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -d '{
     "alias":"변경 계정",
     "etasUser":"새공단아이디",
@@ -362,7 +328,7 @@ curl -X PUT http://127.0.0.1:3000/v1/accounts/계정ID \
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/submissions \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -F 'accountId=계정ID' \
   -F 'mode=VALIDATE_ONLY' \
   -F 'file=@sample.DTR'
@@ -380,7 +346,7 @@ USB 자동 업로드는 `/v1/submissions`, `/v1/itr-archives`, `/v1/gnc-archives
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/gnc-archives \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -F 'accountId=GNC계정ID' \
   -F 'mode=VALIDATE_ONLY' \
   -F 'file=@GNC.zip'
@@ -394,7 +360,7 @@ curl -X POST http://127.0.0.1:3000/v1/gnc-archives \
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/itr-archives \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -F 'accountId=ITR계정ID' \
   -F 'mode=VALIDATE_ONLY' \
   -F 'file=@DATA.zip'
@@ -410,17 +376,17 @@ curl -X POST http://127.0.0.1:3000/v1/itr-archives \
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/itr-batches \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -H 'content-type: application/json' \
   -d '{"accountId":"ITR계정ID","mode":"TRANSMIT"}'
 
 curl -X PUT http://127.0.0.1:3000/v1/itr-batches/배치ID/files \
-  -H 'authorization: Bearer 기기토큰' \
+  -H 'authorization: Bearer 로그인세션값' \
   -F 'relativePath=DATA/2026-06-01/sample.TXT' \
   -F 'file=@sample.TXT'
 
 curl -X POST http://127.0.0.1:3000/v1/itr-batches/배치ID/finalize \
-  -H 'authorization: Bearer 기기토큰'
+  -H 'authorization: Bearer 로그인세션값'
 ```
 
 앱은 네트워크 오류가 난 개별 파일을 재시도하고, 도중에 실패하면 `DELETE /v1/itr-batches/:id`로 열린 배치와 임시 파일을 취소한다.
@@ -431,16 +397,16 @@ curl -X POST http://127.0.0.1:3000/v1/itr-batches/배치ID/finalize \
 새 앱은 서버 접수까지만 안내한다. 아래 API는 운영 점검과 구버전 앱 호환을 위해 유지한다.
 
 ```bash
-curl -H 'authorization: Bearer 기기토큰' \
+curl -H 'authorization: Bearer 로그인세션값' \
   http://127.0.0.1:3000/v1/submissions/제출ID
 
-curl -H 'authorization: Bearer 기기토큰' \
+curl -H 'authorization: Bearer 로그인세션값' \
   'http://127.0.0.1:3000/v1/submissions?limit=50'
 ```
 
 주요 상태는 `RECEIVED`, `RETRY_WAIT`, `QUEUED`, `CONVERTING`, `VALIDATING`, `READY_TO_TRANSMIT`, `TRANSMITTING`, `SUCCESS`, `FAILED`, `STALLED`다. 최종 응답의 `validation`과 `transmission`에서 분석 및 공단 제출 집계를 확인한다.
 
-공단 전송이 완료되면 `transmission.resultUrl`에 7일간 유효한 결과 링크가 포함된다.
+에이전트에서 결과 링크 수집을 켜고 전송을 완료하면 `transmission.resultUrl`에 7일간 유효한 결과 링크가 포함될 수 있다. 조회하려면 제출자 본인의 로그인 세션이 필요하다.
 링크의 공단 인증 폼은 `ETAS_MASTER_KEY`로 암호화되어 저장되며 링크 URL에는 공단
 `secure_Key`가 직접 포함되지 않는다.
 
