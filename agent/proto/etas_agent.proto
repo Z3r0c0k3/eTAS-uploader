@@ -1,0 +1,119 @@
+syntax = "proto3";
+
+package etas.agent.v1;
+
+service EtasAgent {
+  rpc UploadDtr(stream UploadDtrChunk) returns (UploadDtrReply);
+  rpc UploadItrArchive(stream UploadItrArchiveChunk) returns (UploadItrArchiveReply);
+  rpc SubmitJob(SubmitJobRequest) returns (JobReply);
+  rpc GetJob(GetJobRequest) returns (JobReply);
+  rpc Health(HealthRequest) returns (HealthReply);
+}
+
+message UploadItrArchiveMetadata {
+  string file_name = 1;
+  uint64 expected_size = 2;
+  string sha256 = 3;
+}
+
+message UploadItrArchiveChunk {
+  oneof payload {
+    UploadItrArchiveMetadata metadata = 1;
+    bytes data = 2;
+  }
+}
+
+message UploadItrArchiveReply {
+  string file_name = 1;
+  uint64 size = 2;
+  string sha256 = 3;
+  bool already_existed = 4;
+}
+
+message UploadDtrMetadata {
+  string file_name = 1;
+  uint64 expected_size = 2;
+  string sha256 = 3;
+}
+
+message UploadDtrChunk {
+  oneof payload {
+    UploadDtrMetadata metadata = 1;
+    bytes data = 2;
+  }
+}
+
+message UploadDtrReply {
+  string file_name = 1;
+  uint64 size = 2;
+  string sha256 = 3;
+  bool already_existed = 4;
+}
+
+enum SubmitMode {
+  VALIDATE_ONLY = 0;
+  TRANSMIT = 1;
+}
+
+message SubmitJobRequest {
+  string job_id = 1;
+  string dtr_file_name = 2;
+  string etas_user = 3;
+  string etas_password = 4;
+  SubmitMode mode = 5;
+  DeviceType device_type = 6;
+  // Original basename for converters which inspect it. Storage uses a server UUID.
+  string original_file_name = 7;
+}
+
+enum DeviceType {
+  ECO_DTG_1000 = 0;
+  ITR_100L = 1;
+  GNC_2000 = 2;
+}
+
+message GetJobRequest {
+  string job_id = 1;
+}
+
+message HealthRequest {}
+
+message HealthReply {
+  bool ok = 1;
+  string version = 2;
+}
+
+message OutputFile {
+  string name = 1;
+  uint64 size = 2;
+  string staged_path = 3;
+}
+
+message ValidationSummary {
+  uint32 total = 1;
+  uint32 transferable = 2;
+  uint32 rejected = 3;
+  string raw_status = 4;
+}
+
+message TransmissionSummary {
+  uint32 total = 1;
+  uint32 succeeded = 2;
+  uint32 failed = 3;
+  string raw_status = 4;
+  string result_url = 5;
+  string result_form_json = 6;
+}
+
+message JobReply {
+  bool accepted = 1;
+  string job_id = 2;
+  string state = 3;
+  string created_at = 4;
+  string updated_at = 5;
+  string error_code = 6;
+  string error_message = 7;
+  repeated OutputFile outputs = 8;
+  ValidationSummary validation = 9;
+  TransmissionSummary transmission = 10;
+}

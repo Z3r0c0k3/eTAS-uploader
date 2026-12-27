@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- USB_CLASS_MASS_STORAGE, including mass-storage interfaces on composite devices. -->
+    <usb-device class="8" />
+</resources>

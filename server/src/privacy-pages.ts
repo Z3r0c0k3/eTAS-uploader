@@ -1,0 +1,83 @@
+import type { LegalProfile } from "./config.js";
+import { publicPage } from "./public-ui.js";
+
+export const PRIVACY_VERSION = "2026-12-14";
+export const LOCATION_TERMS_VERSION = "2026-12-14";
+
+export function privacyPage(legal: LegalProfile): string {
+  return publicPage(
+    "개인정보처리방침",
+    "eTAS 간편 제출 서비스의 개인정보 처리 목적, 항목, 보유기간과 이용자 권리를 안내합니다.",
+    "privacy",
+    `<main class="subpage wrap legal-document">
+      <section class="subpage-title"><p class="eyebrow">PRIVACY</p><h1>개인정보처리방침</h1><p>시행일 ${PRIVACY_VERSION}</p></section>
+      ${legalNotice(legal)}
+      <section class="legal-section"><h2>1. 처리자와 책임자</h2><p>${processingRoleDescription(legal)}</p><ul><li>대표자: ${value(legal.representativeName)}</li><li>주소: ${value(legal.address)}</li><li>운영 처리 구조: ${value(processingRoleLabel(legal.processingRole))}</li><li>개인정보 보호책임자: ${value(legal.privacyOfficer)}</li><li>권리행사·고충 연락처: ${value(legal.privacyContact)} / ${value(legal.servicePhone)}</li></ul></section>
+      <section class="legal-section"><h2>2. 처리 목적·항목·보유기간</h2><table><thead><tr><th>목적</th><th>처리 항목</th><th>보유기간</th></tr></thead><tbody>
+        <tr><td>차량·기기 인증</td><td>차량번호 뒤 4자리, 제품 키 해시, 기기 인증 토큰 해시, 약관 버전·동의시각·접속정보 해시</td><td>서비스 탈퇴 또는 차량 연결 삭제 시까지</td></tr>
+        <tr><td>공단 계정 연동</td><td>계정 별칭, eTAS 아이디, 암호화된 비밀번호, 운행기록장치 종류</td><td>계정 변경·삭제 또는 서비스 탈퇴 시까지</td></tr>
+        <tr><td>운행기록 변환·검사·전송</td><td>DTR·D20·TXT 원본과 파일명, 차량·운전자 식별정보, 운행시각·위치·속도 등 파일에 포함된 정보, 파일 크기·해시, 중복 접수 방지 키, 처리 결과</td><td>원본은 작업 종료 즉시 파기(장애·재시도 시 최대 7일), 제출 이력은 90일</td></tr>
+        <tr><td>제품 키 발급·서비스 문의</td><td>전화번호, 차량번호 뒤 4자리, 문의 내용</td><td>접수일부터 90일</td></tr>
+      </tbody></table><p>Android USB 자동 업로드를 설정하면 USB 연결 시 사용자가 허용한 폴더의 운행기록을 서버에 보냅니다. ITR-100L의 TXT 파일이나 GNC-2000의 여러 D20 파일은 한 폴더로 모아 압축해 보냅니다. 운행기록을 마케팅, 프로파일링 또는 별도 분석에 사용하지 않습니다.</p></section>
+      <section class="legal-section"><h2>3. 처리 근거와 공단 전송</h2><p>차량 인증과 제출 처리는 이용자가 요청한 서비스 계약의 체결·이행을 위해 처리합니다. 개인위치정보가 포함될 수 있는 운행기록의 처리는 별도 동의를 받습니다.</p><p>이용자가 <strong>공단 전송</strong>을 켜고 제출한 경우 한국교통안전공단 eTAS에 운행기록과 계정 인증정보가 전송됩니다. 전송된 자료는 공단의 법령과 처리방침에 따라 관리되며, 서비스에서 공단 보관 자료를 대신 삭제할 수 없습니다.</p></section>
+      <section class="legal-section"><h2>4. 외부 서비스와 국외 처리</h2><p>문의 접수 사실을 관리자에게 알리기 위해 Telegram Bot API로 전화번호, 차량번호 뒤 4자리와 문의 내용을 전송합니다. Telegram의 서버 운영 위치에 따라 정보가 국외에서 처리될 수 있으며, 문의자는 전송 동의를 거부할 수 있으나 이 경우 웹 문의 접수가 제한됩니다. 서버와 Windows 처리 환경은 운영자가 직접 관리합니다. 다른 알림·광고 등 외부 수탁자를 추가할 경우 수탁자·업무·보관 장소를 이 방침에 공개하고 필요한 절차를 먼저 완료합니다.</p></section>
+      <section class="legal-section"><h2>5. 파기와 보호조치</h2><ul><li>공단 비밀번호는 AES-256-GCM으로 암호화하고, 서버의 제품 키·기기 토큰은 단방향 해시만 저장합니다.</li><li>앱의 기기 인증 토큰은 iOS Keychain 또는 Android Keystore 기반 암호화 저장소에 보관합니다.</li><li>전송 구간은 HTTPS를 사용하고 서버와 Windows 에이전트는 운영 전 mTLS로 전환합니다.</li><li>원본 파일은 작업 종료 후 서버와 Windows VM에서 자동 삭제하며 변환 파일도 삭제합니다.</li><li>관리자 화면은 공개 메뉴에서 분리하고 내부망 허용목록, 비밀번호·TOTP·CSRF 방어를 함께 적용합니다.</li><li>보유기간이 지난 DB 기록과 파일은 복구하기 어렵게 파기합니다.</li></ul></section>
+      <section class="legal-section"><h2>6. 이용자의 권리</h2><p>이용자는 개인정보 열람, 정정, 삭제, 처리정지 및 동의 철회를 요구할 수 있습니다. 앱 설정의 <strong>내 정보 및 서버 연결 삭제</strong> 또는 위 연락처로 요청할 수 있으며, 본인 확인 후 지체 없이 처리 결과를 안내합니다.</p></section>
+      <section class="legal-section"><h2>7. 개인위치정보</h2><p>운행기록에는 과거 운행 위치가 포함될 수 있습니다. 처리 목적, 동의 철회와 권리행사 방법은 <a href="/location-terms"><strong>개인위치정보 처리 안내</strong></a>에서 별도로 확인할 수 있습니다.</p></section>
+      <section class="legal-section"><h2>8. 변경 고지</h2><p>처리 항목·목적·보유기간 등 중요한 내용이 변경되면 시행 전에 앱과 홈페이지에서 알리고, 개인위치정보 처리 목적이 달라지는 경우 다시 동의를 받습니다.</p></section>
+    </main>`,
+  );
+}
+
+export function locationTermsPage(legal: LegalProfile): string {
+  return publicPage(
+    "개인위치정보 처리 안내",
+    "운행기록에 포함될 수 있는 개인위치정보의 처리 목적과 이용자 권리를 안내합니다.",
+    "location",
+    `<main class="subpage wrap legal-document">
+      <section class="subpage-title"><p class="eyebrow">LOCATION DATA</p><h1>개인위치정보 처리 안내</h1><p>시행일 ${LOCATION_TERMS_VERSION}</p></section>
+      ${legalNotice(legal)}
+      <section class="legal-section"><h2>1. 사업자 정보</h2><ul><li>상호: ${value(legal.operatorName)}</li><li>대표자: ${value(legal.representativeName)}</li><li>주소: ${value(legal.address)}</li><li>전화: ${value(legal.servicePhone)}</li><li>보호책임자: ${value(legal.privacyOfficer)} (${value(legal.privacyContact)})</li></ul></section>
+      <section class="legal-section"><h2>2. 처리 내용과 목적</h2><p>앱은 이용자가 직접 선택한 운행기록 또는 Android에서 USB 연결 시 자동 업로드를 허용한 폴더의 운행기록을 서버에 보냅니다. 서버와 Windows 에이전트는 DTR·D20·TXT 파일에 포함된 과거 위치와 운행시각을 변환·검사합니다. 공단 전송을 켜면 한국교통안전공단 eTAS에 전송합니다. 실시간 위치를 추적하거나 광고·행동분석에 사용하지 않습니다.</p></section>
+      <section class="legal-section"><h2>3. 보유기간</h2><p>운행 원본과 변환 파일은 작업 종료 즉시 삭제합니다. 장애로 재시도가 필요한 원본도 접수 후 최대 7일을 넘기지 않습니다. 처리 성공·실패 건수 등 위치를 포함하지 않는 제출 이력은 90일 보관합니다.</p></section>
+      <section class="legal-section"><h2>4. 제3자 전송</h2><p>공단 전송을 선택한 때에만 한국교통안전공단에 운행기록을 전송합니다. 앱에서 검사 모드를 선택하면 공단으로 전송하지 않습니다. 이미 공단에 전송된 자료의 열람·삭제는 공단 절차에 따릅니다.</p></section>
+      <section class="legal-section"><h2>5. 권리와 동의 철회</h2><p>이용자는 개인위치정보 처리 동의의 전부 또는 일부를 철회하고 처리 내역의 열람·고지를 요구할 수 있습니다. 동의를 철회하면 신규 제출은 중단되며 앱 설정에서 서버 보유 정보를 삭제할 수 있습니다.</p></section>
+      <section class="legal-section"><h2>6. 차량 소유자·사업자의 책임</h2><p>앱 이용자가 운전자 본인이 아닌 운수회사·차량 소유자인 경우에는 해당 운전자에게 처리 목적과 항목을 알리고 적법한 처리 근거를 확보해야 합니다. 서비스 계약 시 개인정보 처리위탁 관계와 책임 범위를 별도 계약서로 정합니다.</p></section>
+      <section class="legal-section"><h2>7. 출시 전 신고·등록 확인</h2><p>운영자는 서비스 구조가 위치정보사업 또는 위치기반서비스사업의 등록·신고 대상인지 관할 기관 또는 전문 법률가에게 확인하고, 해당하는 경우 영업 개시 전에 필요한 절차를 완료합니다.</p></section>
+    </main>`,
+  );
+}
+
+export function legalProfileComplete(legal: LegalProfile): boolean {
+  return Object.values(legal).every((item) =>
+    typeof item === "boolean" ? item : item.trim().length > 0,
+  );
+}
+
+function legalNotice(legal: LegalProfile): string {
+  return legalProfileComplete(legal)
+    ? ""
+    : '<p class="legal-warning"><strong>출시 차단:</strong> 운영자·대표자·주소·개인정보 보호책임자·연락처 환경변수가 모두 설정되기 전에는 신규 기기 등록을 허용하지 않습니다.</p>';
+}
+
+function processingRoleLabel(role: LegalProfile["processingRole"]): string {
+  if (role === "DIRECT_CONTROLLER") return "운전자 또는 차주와 직접 이용계약";
+  if (role === "B2B_PROCESSOR") return "운수회사와 개인정보 처리위탁 계약";
+  return "";
+}
+
+function processingRoleDescription(legal: LegalProfile): string {
+  const operator = `<strong>${value(legal.operatorName)}</strong>`;
+  if (legal.processingRole === "DIRECT_CONTROLLER") {
+    return `${operator}은 운전자 또는 차주와의 직접 이용계약에 따라 개인정보처리자로서 정보를 처리합니다.`;
+  }
+  if (legal.processingRole === "B2B_PROCESSOR") {
+    return `${operator}은 운수회사가 적법하게 수집한 운행기록을 개인정보 처리위탁 계약에 따라 수탁자로서 처리합니다.`;
+  }
+  return `${operator}의 개인정보 처리 구조가 출시 전에 설정되어야 합니다.`;
+}
+
+function value(input: string): string {
+  if (!input) return "출시 전 설정 필요";
+  return input.replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]!);
+}

@@ -1,0 +1,37 @@
+name: etas-uploader
+
+services:
+  server:
+    image: etas-uploader-server:local
+    build:
+      context: ..
+      dockerfile: server/Dockerfile
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ${ETAS_ENV_FILE:-.env}
+    environment:
+      ETAS_HOST: 0.0.0.0
+      ETAS_PORT: 3000
+      ETAS_DATA_DIR: /data
+      ETAS_DATABASE_NAME: etas.sqlite
+    ports:
+      - "${ETAS_BIND_ADDRESS:-127.0.0.1}:${ETAS_PUBLISHED_PORT:-3000}:3000"
+    volumes:
+      - etas-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    stop_grace_period: 30s
+
+volumes:
+  etas-data:

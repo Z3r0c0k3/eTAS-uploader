@@ -1,0 +1,9 @@
+{
+  "appId": "kr.zerocoke.etasuploader",
+  "appName": "운행기록 제출",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  }
+}

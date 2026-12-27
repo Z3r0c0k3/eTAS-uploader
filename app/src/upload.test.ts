@@ -1,0 +1,97 @@
+import { unzipSync } from "fflate";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { candidatesFrom } from "./files";
+import type { Account, AppSettings } from "./types";
+import { packageRecords, uploadRecords } from "./upload";
+
+const settings: AppSettings = {
+  serverUrl: "https://etas.example", token: "test", deviceName: "0000",
+  transmitEnabled: false, defaultAccountId: "vehicle",
+};
+const account: Account = {
+  id: "vehicle", deviceType: "ITR_100L", alias: "A", etasUser: "test", createdAt: "", updatedAt: "",
+};
+function record(path: string, contents: string) {
+  const file = new File([contents], path.split("/").pop()!);
+  Object.defineProperty(file, "webkitRelativePath", { value: path });
+  return file;
+}
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe("자동 제출", () => {
+  it("하위 폴더의 한글 TXT와 같은 이름의 동일한 사본을 한 ZIP의 루트에 모은다", async () => {
+    const records = candidatesFrom([
+      record("DATA/2025/가.txt", "one"), record("DATA/2026/나.TXT", "two"),
+      record("DATA/backup/나.TXT", "two"), record("DATA/hidden.dat", "binary"),
+      record("DATA/._가.txt", "macOS"), record("DATA/.Trash/삭제.TXT", "trash"),
+    ], "ITR_100L");
+    const packed = await packageRecords(records, "ITR_100L");
+    const entries = unzipSync(new Uint8Array(await packed.file.arrayBuffer()));
+    expect(Object.keys(entries)).toEqual(["가.txt", "나.TXT"]);
+    expect(new TextDecoder().decode(entries["나.TXT"])).toBe("two");
+    expect((await packageRecords(records.reverse(), "ITR_100L")).key).toBe(packed.key);
+    expect(packed.key).toMatch(/^[a-f0-9]{64}$/);
+  });
+
+  it("이름이 같고 내용이 다른 파일은 덮어쓰거나 일부만 전송하지 않는다", async () => {
+    const files = candidatesFrom([record("a/A.txt", "1"), record("b/a.TXT", "2")], "ITR_100L");
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    await expect(uploadRecords(settings, account, files, vi.fn())).rejects.toThrow("서로 달라요");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["ITR_100L", ["DATA/A/1.txt", "DATA/B/2.txt"], "itr-archives", "DATA.zip"],
+    ["GNC_2000", ["MASTER.D20", "CASPOM01.d20"], "gnc-archives", "GNC.zip"],
+    ["GNC_2000", ["원본.D20"], "submissions", "원본.D20"],
+    ["ECO_DTG_1000", ["drive.dtr"], "submissions", "drive.dtr"],
+  ] as const)("장치 %s의 파일을 한 요청으로 접수하고 결과를 조회하지 않는다", async (deviceType, names, route, name) => {
+    const request = vi.fn().mockResolvedValue(Response.json({ id: "record", state: "RECEIVED" }, { status: 202 }));
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom(names.map((path, i) => record(path, String(i).repeat(72))), deviceType);
+    await uploadRecords(settings, { ...account, deviceType }, records, vi.fn());
+    expect(request).toHaveBeenCalledTimes(1);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe(settings.serverUrl + "/v1/" + route);
+    expect(init.method).toBe("POST");
+    expect(init.body.get("file").name).toBe(name);
+    expect(init.body.get("idempotencyKey")).toMatch(/^[a-f0-9]{64}$/);
+    expect(init.body.get("mode")).toBe("VALIDATE_ONLY");
+  });
+
+  it("이미 문제가 확인된 작업을 다시 접수했다고 표시하지 않는다", async () => {
+    const request = vi.fn().mockResolvedValue(Response.json({ id: "record", state: "STALLED" }));
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom([record("trip.D20", "binary")], "GNC_2000");
+    await expect(uploadRecords(settings, { ...account, deviceType: "GNC_2000" }, records, vi.fn()))
+      .rejects.toThrow("관리자 확인");
+    expect(request).toHaveBeenCalledTimes(1);
+  });
+
+  it("단일 D20의 이름에 따라 변환 역할이 달라질 수 있어 내용만으로 중복 처리하지 않는다", async () => {
+    const request = vi.fn().mockImplementation(async () => Response.json({ id: "record", state: "RECEIVED" }));
+    vi.stubGlobal("fetch", request);
+    for (const name of ["MASTER.D20", "trip.d20", "Trip.D20"]) {
+      await uploadRecords(settings, { ...account, deviceType: "GNC_2000" },
+        candidatesFrom([record(name, "same")], "GNC_2000"), vi.fn());
+    }
+    const keys = request.mock.calls.map(([, init]) => init.body.get("idempotencyKey"));
+    expect(keys[0]).not.toBe(keys[1]);
+    expect(keys[1]).toBe(keys[2]);
+  });
+
+  it("전송 설정과 동일 접수 키를 재시도에서도 유지한다", async () => {
+    const request = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(
+      Response.json({ id: "record", state: "RECEIVED" }, { status: 202 }),
+    );
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom([record("trip.D20", "binary")], "GNC_2000");
+    await uploadRecords({ ...settings, transmitEnabled: true }, { ...account, deviceType: "GNC_2000" }, records, vi.fn());
+    expect(request).toHaveBeenCalledTimes(2);
+    const payloads = request.mock.calls.map(([, init]) => init.body);
+    expect(payloads[0].get("mode")).toBe("TRANSMIT");
+    expect(payloads[0].get("idempotencyKey")).toEqual(payloads[1].get("idempotencyKey"));
+  });
+});

@@ -1,0 +1,39 @@
+# eTAS 운행기록 자동 업로더
+
+Android에서 운행기록 USB를 연결하면 앱이 열리고 허용한 폴더의 기록을 중계 서버로 보낸다. Windows 에이전트가 장치별 파일을 준비해 공식 eTASClient로 검사하거나 공단에 전송한다.
+
+| 장치 | 앱에서 수집하는 기록 | Windows에서 처리하는 방식 |
+|---|---|---|
+| ECO DTG-1000 | DTR 원본을 파일별로 접수 | DTR2Txt로 변환 |
+| ITR-100L | `DATA` 하위 폴더 전체의 TXT를 한 디렉터리에 모은 `DATA.zip` | 검증한 TXT 일괄 선택 |
+| GNC-2000 | 원본 D20 하나 또는 여러 개를 담은 `GNC.zip` | 그린코어 1.0.35로 함께 변환 |
+
+처음에는 기기 등록, 공단 계정과 장치 설정, Android USB 연결 및 폴더 읽기 허용이 필요하다. 실제 공단 제출은 **공단 전송 사용**을 켜야 한다. 앱은 서버 접수 시점에 USB 분리를 안내하고 종료 후 처리 결과를 조회하지 않는다. iOS와 웹은 사용자가 직접 선택하면 전송을 시작한다.
+
+## 운영과 개발
+
+- [사용자 및 운영자 가이드](docs/wiki/Home.md)
+- [앱 설정과 APK 빌드](app/README.md)
+- [GitHub Actions와 Releases를 이용한 Android 앱 업데이트](docs/09-android-updates.md)
+- [중계 서버와 API](server/README.md)
+- [Windows 에이전트 설치](agent/README.md)
+- [GNC-2000 정적·동적 분석과 실차 검증 절차](docs/08-gnc-2000-analysis.md)
+
+업데이트는 Windows 에이전트 → 서버 → 앱 순으로 적용한다. 먼저 서버의 SQLite를 백업한다. 기존 사용자도 동의 안내를 한 번 더 확인해야 한다. 처음에는 **공단 전송 사용**을 끄고 검사 전용 모드에서 대상 파일과 변환 결과를 확인한다.
+
+### 공개 저장소에 기여할 때
+
+오류를 재현할 때는 가상 데이터만 사용한다. USB 원본과 변환된 TXT에는 차량번호, 차대번호, 운전자 정보와 위치가 들어갈 수 있다. 데이터 파일과 압축본, 계정 정보, 서명 키, 실행 로그 및 개인정보가 보이는 화면은 커밋하거나 이슈에 첨부하지 않는다. 설정 예시는 각 구성 요소의 README에서 확인할 수 있다.
+
+## 초기 설계 및 PoC 기록
+
+| 문서 | 내용 |
+|---|---|
+| [00-project-brief.md](docs/00-project-brief.md) | 문제 정의, 목표/비목표, 용어집, 확인 필요 항목 |
+| [01-user-flow.md](docs/01-user-flow.md) | 사용자 시나리오, 화면 흐름, UX 원칙 |
+| [02-architecture.md](docs/02-architecture.md) | 시스템 아키텍처, 상태 머신, 보안, 장애 시나리오 |
+| [03-file-formats.md](docs/03-file-formats.md) | 표준 파일 포맷, 검증 규칙 테이블, 에러코드 매핑 |
+| [04-poc-checklist.md](docs/04-poc-checklist.md) | 구현 전 검증 항목 (M1), 변환 전략 결정 트리 |
+| [05-roadmap.md](docs/05-roadmap.md) | 마일스톤 M0~M5, 완료 기준 |
+| [06-dtr2txt-analysis.md](docs/06-dtr2txt-analysis.md) | ECO DTG-1000 변환기 검증 결과와 자동화 방식 선정 근거 |
+| [07-poc1-ui-automation-runbook.md](docs/07-poc1-ui-automation-runbook.md) | PoC-1/2 실행 런북 (VM에서 eTASClient·DTR2Txt UI 조사) |

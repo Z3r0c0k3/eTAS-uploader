@@ -1,0 +1,36 @@
+[grpc]
+bind = "127.0.0.1:50051"
+allow_insecure = true # 로컬 개발 전용. 다른 호스트에서 접속할 때는 bind를 바꾸고 mTLS 인증서 3개를 설정한 뒤 false로 변경한다.
+max_upload_bytes = 536870912 # 512 MiB
+# server_cert = "C:\\DTR_file\\.agent\\certs\\agent.pem"
+# server_key = "C:\\DTR_file\\.agent\\certs\\agent-key.pem"
+# client_ca = "C:\\DTR_file\\.agent\\certs\\ca.pem"
+
+[paths]
+input_dir = "C:\\DTR_file"
+itr_input_dir = "C:\\ITR_file"
+converted_dir = "C:\\eTAS"
+state_dir = "C:\\DTR_file\\.agent"
+# desktop_dir, dtr_shortcut, etas_shortcut은 현재 Windows 사용자의 바탕화면을 기준으로 자동 설정한다.
+dtr_executable = "C:\\DTR2Txt.exe"
+# GNC-2000 작업 사용 시에만 설치가 필요합니다.
+gnc_executable = 'C:\GNC-2000_변환프로그램_Ver1.0.35\그린코어교통안전공단변환프로그램2000.exe'
+# result_html_path는 현재 사용자의 LOCALAPPDATA에서 자동으로 찾는다.
+
+[timeouts]
+conversion_seconds = 900
+validation_seconds = 600
+transmit_seconds = 900
+
+[ui]
+# 구버전 앱의 공단 결과 링크가 필요한 경우에만 사용합니다.
+capture_result_link = false
+poll_seconds = 0.5
+
+[privacy]
+# 서버에서 받은 DTR/D20/ITR 원본은 성공·실패와 관계없이 작업 종료 후 삭제한다.
+delete_inputs_after_job = true
+# 전송 뒤 작업 요청이 오지 않은 고아 파일과 비정상 종료 원본도 최대 7일 뒤 삭제한다.
+input_retention_days = 7
+# 성공·실패 상태 JSON과 실패 화면은 아래 기간 뒤 자동 삭제한다.
+job_retention_days = 90

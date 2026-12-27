@@ -1,0 +1,7 @@
+services:
+  server:
+    volumes:
+      # 컨테이너에 필요 없는 CA/Windows 개인키는 노출하지 않고 필요한 파일만 주입한다.
+      - ${ETAS_TLS_DIR:-./tls}/ca.pem:/etc/etas/tls/ca.pem:ro
+      - ${ETAS_TLS_DIR:-./tls}/server-client.pem:/etc/etas/tls/server-client.pem:ro
+      - ${ETAS_TLS_DIR:-./tls}/server-client-key.pem:/etc/etas/tls/server-client-key.pem:ro

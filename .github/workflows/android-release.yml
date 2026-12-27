@@ -1,0 +1,159 @@
+name: Android release
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-release
+  cancel-in-progress: false
+
+env:
+  ANDROID_RELEASE_REPOSITORY: ${{ vars.ANDROID_RELEASE_REPOSITORY || github.repository }}
+
+jobs:
+  build:
+    if: github.event.created && !github.event.deleted
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check release tag and target
+        run: |
+          [[ "$ANDROID_RELEASE_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]] || {
+            echo "::error::ANDROID_RELEASE_REPOSITORY must be a GitHub owner/repo"
+            exit 1
+          }
+          node .github/scripts/android-release.mjs --tag "$GITHUB_REF_NAME"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: app/package.json
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Test web app and sync Android
+        working-directory: app
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm test
+          pnpm android:sync
+      - name: Test Android and build unsigned APK
+        working-directory: app/android
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;35.0.0'
+          ./gradlew --no-daemon :app:testReleaseUnitTest :app:assembleRelease
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-android
+          path: app/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      # No npm installation, Gradle tasks or application code run on the signing runner.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/scripts/android-release.mjs
+            /app/package.json
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-android
+          path: unsigned
+      - name: Check public target and fetch previous Android manifest
+        env:
+          GH_TOKEN: ${{ env.ANDROID_RELEASE_REPOSITORY == github.repository && github.token || secrets.ANDROID_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure ANDROID_RELEASE_TOKEN for a separate release repository}"
+          repo="repos/$ANDROID_RELEASE_REPOSITORY"
+          [[ "$(gh api "$repo" --jq .visibility)" == public ]] || {
+            echo "::error::Android updates require a public release repository"
+            exit 1
+          }
+          gh api "$repo/releases?per_page=100" --paginate --slurp > releases.json
+          if jq -e --arg tag "$GITHUB_REF_NAME" 'any(.[][]; .tag_name == $tag)' releases.json >/dev/null; then
+            echo "::error::A release or draft already exists for this tag"
+            exit 1
+          fi
+          previous=$(jq -r '[.[][] | select(.draft == false and .prerelease == false)
+            | .published_at as $date | .assets[] | select(.name == "android-update.json")
+            | {date: $date, id: .id}] | max_by(.date).id // empty' releases.json)
+          if [[ -n "$previous" ]]; then
+            gh api "$repo/releases/assets/$previous" -H 'Accept: application/octet-stream' > previous.json
+          fi
+      - name: Validate APK identity and increasing version code
+        run: |
+          set -euo pipefail
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            sdkmanager 'build-tools;35.0.0'
+          fi
+          args=()
+          if [[ -f previous.json ]]; then args+=(--previous previous.json); fi
+          node .github/scripts/android-release.mjs --tag "$GITHUB_REF_NAME" \
+            --apk unsigned/app-release-unsigned.apk "${args[@]}"
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -P 16 -f 4 unsigned/app-release-unsigned.apk aligned.apk
+      - name: Sign release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_KEYSTORE_BASE64:?}" "${ANDROID_KEYSTORE_PASSWORD:?}" "${ANDROID_KEY_ALIAS:?}" "${ANDROID_KEY_PASSWORD:?}"
+          umask 077
+          keystore=$(mktemp "$RUNNER_TEMP/android.XXXXXXXX")
+          trap 'rm -f -- "$keystore"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 --decode > "$keystore"
+          unset ANDROID_KEYSTORE_BASE64
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$keystore" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD --v4-signing-enabled false \
+            --out eTAS-uploader.apk aligned.apk
+      - name: Verify signature and generate update manifest from the signed APK
+        run: |
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs eTAS-uploader.apk
+          "$ANDROID_HOME/build-tools/35.0.0/zipalign" -c -P 16 4 eTAS-uploader.apk
+          node .github/scripts/android-release.mjs --tag "$GITHUB_REF_NAME" \
+            --apk eTAS-uploader.apk --output android-update.json
+      - name: Publish both assets together
+        env:
+          GH_TOKEN: ${{ env.ANDROID_RELEASE_REPOSITORY == github.repository && github.token || secrets.ANDROID_RELEASE_TOKEN }}
+        run: |
+          set -euo pipefail
+          : "${GH_TOKEN:?Configure ANDROID_RELEASE_TOKEN for a separate release repository}"
+          args=()
+          if [[ "${ANDROID_RELEASE_REPOSITORY,,}" == "${GITHUB_REPOSITORY,,}" ]]; then
+            args+=(--verify-tag)
+          fi
+          # gh uploads both files to a draft before making the release public.
+          gh release create "$GITHUB_REF_NAME" eTAS-uploader.apk android-update.json \
+            --repo "$ANDROID_RELEASE_REPOSITORY" "${args[@]}" --latest \
+            --title "eTAS Android $GITHUB_REF_NAME" --notes "eTAS Android $GITHUB_REF_NAME"
