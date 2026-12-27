@@ -22,3 +22,12 @@ test("개인정보 처리 역할은 지원하는 운영 형태만 허용", () =>
     "DIRECT_CONTROLLER",
   );
 });
+
+test("처리 알림은 운영자 개인 대화로만 보내고 문의 수신 그룹은 재사용하지 않는다", () => {
+  const env = { ...baseEnv, ETAS_TELEGRAM_BOT_TOKEN: "demo", ETAS_TELEGRAM_CHAT_ID: "-100" };
+  assert.equal(loadConfig(env).telegram.resultChatId, undefined);
+  assert.equal(loadConfig({ ...env, ETAS_TELEGRAM_CHAT_ID: "1" }).telegram.resultChatId, "1");
+  assert.equal(loadConfig({ ...env, ETAS_TELEGRAM_RESULT_CHAT_ID: "2" }).telegram.resultChatId, "2");
+  assert.throws(() => loadConfig({ ...env, ETAS_TELEGRAM_RESULT_CHAT_ID: "-100" }));
+  assert.throws(() => loadConfig({ ...env, ETAS_FCM_PROJECT_ID: "not a project" }));
+});

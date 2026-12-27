@@ -38,3 +38,11 @@ Thumbs.db
 **/*.db-*
 server/tls
 agent/config.toml
+
+# Local messaging credentials
+**/google-services.json
+**/*firebase*.json
+**/service-account*.json
+**/*serviceAccount*.json
+**/application_default_credentials.json
+**/secrets/

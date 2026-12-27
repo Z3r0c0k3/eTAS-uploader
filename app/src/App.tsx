@@ -14,15 +14,19 @@ import {
 } from "./native-itr-folder";
 import { clearSettings, loadSettings, saveSettings } from "./storage";
 import type { Account, AppSettings, FileCandidate } from "./types";
+import { HistoryScreen } from "./HistoryScreen";
+import { NotificationControls, resetNotifications, useResultNotifications } from "./ResultNotifications";
 import { uploadRecords } from "./upload";
 
-type Tab = "submit" | "settings";
+type Tab = "submit" | "history" | "settings";
 
 export default function App() {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [booting, setBooting] = useState(true);
   const [privacyCurrent, setPrivacyCurrent] = useState<boolean | null>(null);
   const [tab, setTab] = useState<Tab>("submit");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [lastUpload, setLastUpload] = useState<{ ids: string[]; transmit: boolean } | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -45,19 +49,22 @@ export default function App() {
     setBooting(true);
     setSettings(null);
     setAccounts([]);
+    setSelectedId(null);
+    setLastUpload(null);
     setPrivacyCurrent(null);
     setTab("submit");
     setNotice("");
     setProgress("");
     // Always remove local credentials, even when the network or one native store fails.
-    const [local, usb, server] = await Promise.allSettled([
+    const [local, usb, server, notifications] = await Promise.allSettled([
       clearSettings(),
       isAndroid ? ItrFolderPicker.resetUsbFolders() : undefined,
       revoke,
+      resetNotifications(),
     ]);
     const messages = [reason];
-    if (local.status === "rejected" || usb.status === "rejected") {
-      messages.push("휴대폰의 로그인 정보나 USB 권한을 모두 지우지 못했어요. 기기 설정에서 앱 데이터를 삭제해주세요.");
+    if (local.status === "rejected" || usb.status === "rejected" || notifications.status === "rejected") {
+      messages.push("휴대폰의 로그인 정보, USB 권한이나 알림을 모두 지우지 못했어요. 기기 설정에서 앱 데이터를 삭제해주세요.");
     }
     if (server.status === "rejected" && !(server.reason instanceof ApiError && server.reason.status === 401)) {
       messages.push("휴대폰에서 로그아웃했지만 서버 연결에 실패했어요. 다시 로그인하면 이전 세션이 종료됩니다.");
@@ -78,6 +85,20 @@ export default function App() {
     setNotice("");
     setError(messageOf(caught));
   }, [clearSession]);
+
+  const openHistory = useCallback((id: string | null) => {
+    if (!sessionToken.current) return;
+    setSelectedId(id);
+    setNotice("");
+    setLastUpload(null);
+    setError("");
+    setTab("history");
+  }, []);
+  const notifications = useResultNotifications(!booting && privacyCurrent ? settings : null, openHistory, handleSessionError);
+  useEffect(() => {
+    document.documentElement.scrollTop = 0;
+    document.body.scrollTop = 0;
+  }, [tab, selectedId, progress !== ""]);
 
   const connect = useCallback(async (current: AppSettings, signedIn = false) => {
     setError("");
@@ -156,7 +177,9 @@ export default function App() {
     }
     busy.current = true;
     let records: FileCandidate[] = [];
+    const accepted = new Set<string>();
     try {
+      setLastUpload(null);
       setProgress(source === "usb" ? "USB 저장장치를 확인하고 있어요" : "운행기록을 읽고 있어요");
       if (source === "usb") {
         const selection = await ItrFolderPicker.consumeUsb({
@@ -175,19 +198,25 @@ export default function App() {
       setTab("submit");
       setNotice("");
       setError("");
-      await uploadRecords(settings, activeAccount, records, setProgress);
+      await uploadRecords(settings, activeAccount, records, setProgress, receipt => {
+        if (sessionToken.current !== settings.token) return;
+        accepted.add(receipt.id);
+        if (settings.transmitEnabled) notifications.watch(receipt.id);
+      });
+      if (sessionToken.current !== settings.token) return;
       setNotice(settings.transmitEnabled
-        ? "서버에 접수됐어요. 이제 USB를 빼셔도 됩니다."
-        : "검사 요청을 접수했어요. USB를 빼셔도 됩니다. 공단 전송은 꺼져 있어요.");
+        ? "운행기록이 업로드 되었어요."
+        : "검사 요청을 접수했어요. 공단 전송은 꺼져 있어요.");
     } catch (caught) {
-      setTab("submit");
+      if (sessionToken.current === settings.token) setTab("submit");
       await handleSessionError(settings, caught);
     } finally {
+      if (accepted.size && sessionToken.current === settings.token) setLastUpload({ ids: [...accepted], transmit: settings.transmitEnabled });
       await releaseNativeCandidateSessions(records);
       finishOperation();
       setProgress("");
     }
-  }, [settings, activeAccount, privacyCurrent, finishOperation, handleSessionError]);
+  }, [settings, activeAccount, privacyCurrent, finishOperation, handleSessionError, notifications.watch]);
 
   useEffect(() => {
     if (!isAndroid || booting || !settings || !privacyCurrent || !activeAccount) return;
@@ -205,6 +234,7 @@ export default function App() {
 
   async function handleLogin(next: AppSettings) {
     try {
+      await resetNotifications().catch(() => undefined);
       await saveSettings(next);
     } catch {
       await clearSession("로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해주세요.", logout(next.serverUrl, next.token));
@@ -222,7 +252,11 @@ export default function App() {
     if (!settings || sessionToken.current !== settings.token) return;
     const updated = { ...settings, ...patch };
     await saveSettings(updated);
-    if (sessionToken.current === settings.token) setSettings(updated);
+    if (sessionToken.current !== settings.token) return;
+    setSettings(updated);
+    setNotice("");
+    setLastUpload(null);
+    if (patch.transmitEnabled && !settings.transmitEnabled) notifications.firstTransmit();
   }
 
   async function resetDevice(erase = false) {
@@ -261,6 +295,7 @@ export default function App() {
     );
   }
 
+  const contact = () => void openPublicPage(settings.serverUrl, "/contact?source=app").catch(caught => setError(messageOf(caught)));
   const inputLabel = isItr ? "DATA 폴더" : isGnc ? "D20 파일" : "DTR 파일";
   const modeLabel = settings.transmitEnabled ? "공단 전송" : "검사 전용";
   return (
@@ -268,13 +303,23 @@ export default function App() {
       <header className="topbar">
         <div>
           <p className="eyebrow">eTAS 간편 제출</p>
-          <h1>{tab === "submit" ? "운행기록 보내기" : "설정"}</h1>
+          <h1>{tab === "submit" ? "운행기록 보내기" : tab === "history" ? (selectedId ? "업로드 상세" : "업로드 내역") : "설정"}</h1>
         </div>
         <div className={`connection-dot ${error ? "warning" : ""}`} aria-label={error ? "확인 필요" : "연결됨"} />
       </header>
       <main>
         {!progress && notice && <Notice kind="success" onClose={() => setNotice("")}>{notice}</Notice>}
         {!progress && error && <Notice kind="danger" onClose={() => setError("")}>{error}</Notice>}
+        {!progress && tab === "submit" && lastUpload && (notice || error) && (
+          <div className="receipt-links">
+            <p>{error
+              ? "접수 내역 " + lastUpload.ids.length + "건이 있어요. 다시 보내기 전에 처리 상태를 확인해주세요."
+              : "이제 USB를 빼셔도 됩니다. 최종 " + (lastUpload.transmit ? "공단 전송" : "검사") + " 결과는 내역에서 확인하세요."}</p>
+            <button className="text-button" onClick={() => openHistory(lastUpload.ids.length === 1 ? lastUpload.ids[0] : null)}>업로드 내역 보기 ›</button>
+            {isAndroid && lastUpload.transmit && notifications.status !== "enabled" &&
+              <NotificationControls notifications={notifications} />}
+          </div>
+        )}
         {!progress && updatePanel}
         {progress ? (
           <section className="screen" role="status">
@@ -319,13 +364,19 @@ export default function App() {
             )}
             <AdSlot onError={caught => setError(messageOf(caught))} />
           </section>
+        ) : tab === "history" ? (
+          <HistoryScreen
+            settings={settings} selectedId={selectedId} onSelect={openHistory} onSessionError={handleSessionError}
+            onContact={contact} onSubmit={() => setTab("submit")} onSettings={() => setTab("settings")}
+          />
         ) : (
-          <SettingsScreen
+          <SettingsScreen notifications={notifications}
             settings={settings} accounts={accounts} onSettings={updateSettings}
             onAccount={async account => {
               await updateSettings({ defaultAccountId: account.id });
               if (sessionToken.current !== settings.token) return;
               setAccounts([account]);
+              setLastUpload(null);
               setNotice("공단 계정을 저장했습니다.");
               setTab("submit");
             }}
@@ -335,11 +386,10 @@ export default function App() {
         )}
       </main>
       {!progress && <nav className="bottom-nav" aria-label="주 메뉴">
-        <NavButton active={tab === "submit"} icon="↑" label="제출" onClick={() => setTab("submit")} />
-        <NavButton active={tab === "settings"} icon="⚙" label="설정" onClick={() => setTab("settings")} />
-        <NavButton active={false} icon="?" label="문의"
-          onClick={() => void openPublicPage(settings.serverUrl, "/contact?source=app").catch(caught => setError(messageOf(caught)))}
-        />
+        <NavButton active={tab === "submit"} icon="submit" label="제출" onClick={() => setTab("submit")} />
+        <NavButton active={tab === "history"} icon="history" label="업로드 내역" onClick={() => openHistory(null)} />
+        <NavButton active={tab === "settings"} icon="settings" label="설정" onClick={() => setTab("settings")} />
+        <NavButton active={false} icon="support" label="문의" onClick={contact} />
       </nav>}
     </div>
   );
@@ -512,7 +562,8 @@ function PrivacyRenewal({ settings, onAccepted, onError, onLogout, error, childr
   );
 }
 
-function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, onReset, onErase }: {
+function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, onReset, onErase, notifications }: {
+  notifications: ReturnType<typeof useResultNotifications>;
   settings: AppSettings;
   accounts: Account[];
   onSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -571,6 +622,7 @@ function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, on
           <span className="toggle-control" aria-hidden="true" />
         </label>
         {settings.transmitEnabled && <p className="warning-copy">운행기록을 보내면 공단 전송까지 자동으로 진행됩니다.</p>}
+        {isAndroid && <NotificationControls notifications={notifications} />}
       </div>
 
       {isAndroid && <div className="setting-card">
@@ -679,8 +731,21 @@ function Notice({ kind, children, onClose }: { kind: "success" | "danger"; child
   return <div className={`notice ${kind}`} role="status"><span>{kind === "success" ? "✓" : "!"}</span><p>{children}</p>{onClose && <button aria-label="메시지 닫기" onClick={onClose}>×</button>}</div>;
 }
 
-function NavButton({ active, icon, label, onClick }: { active: boolean; icon: string; label: string; onClick: () => void }) {
-  return <button className={active ? "active" : ""} aria-current={active ? "page" : undefined} onClick={onClick}><span>{icon}</span>{label}</button>;
+const navIcons = {
+  submit: <path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />,
+  history: <path d="M3 11a9 9 0 1 1 2 7m-2-7 4-1m-4 1V6m9 1v5l3 2" />,
+  settings: <path d="M3 7h9m6 0h3M3 17h3m6 0h9M18 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM12 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z" />,
+  support: <path d="M5 17a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-7l-6 4ZM8 9h8m-8 4h5" />,
+};
+
+function NavButton({ active, icon, label, onClick }: { active: boolean; icon: keyof typeof navIcons; label: string; onClick: () => void }) {
+  return (
+    <button className={active ? "active" : ""} aria-current={active ? "page" : undefined} onClick={onClick}>
+      <svg aria-hidden="true" viewBox="0 0 24 24" width="23" height="23" stroke="currentColor"
+        strokeWidth={active ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round" fill="none">{navIcons[icon]}</svg>
+      {label}
+    </button>
+  );
 }
 
 function messageOf(error: unknown): string {

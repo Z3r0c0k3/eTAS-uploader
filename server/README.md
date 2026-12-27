@@ -26,7 +26,7 @@ Node.js 22+, TypeScript, Fastify, SQLite로 구현한 백엔드다. Android·iOS
 - SQLite 기반 영속 작업 큐, 서버 재시작 복구, 지수 백오프
 - Windows 에이전트 업로드·작업 접수·상태 폴링
 - 변환 파일, 검증 집계, 최종 전송 성공/실패 집계 조회
-- 구버전 호환용 결과 링크 API 유지. 새 앱은 접수 후 결과를 조회하지 않으며 에이전트의 결과 링크 수집 기본값도 꺼져 있다.
+- [처리 알림과 공식 결과](../docs/10-result-notifications.md)를 위한 별도 영속 대기열. 단말 푸시와 운영자 Telegram 전송에 실패해도 제출 작업은 재실행하지 않는다.
 - 서버와 Windows 에이전트 상태 확인
 - 모바일·PC 서비스 소개와 문의 페이지
 - 문의 시 전화번호와 문의 내용 수집, 90일 보관, 관리자 확인·삭제와 선택적 Telegram 알림
@@ -72,13 +72,15 @@ Google Authenticator, 2FAS, 1Password 같은 인증 앱에는 TOTP 수동 입력
 허용된 관리망에서 `/admin`에 접속해 사용자별 로그인 ID와 비밀번호를 발급한다.
 운전자에게 관리자 인증 정보를 공유하지 않는다. [기존 기기 이전 방법](../docs/wiki/11-User-Accounts.md)도 확인한다.
 
-문의 알림용 Telegram bot을 `@BotFather`에서 만든 뒤 사용자가 bot에 먼저 메시지를 보낸다.
-`getUpdates` 응답의 `message.chat.id`를 확인해 두 값을 함께 `.env`에 넣는다. 둘 중 하나만 설정하면
-서버가 시작을 거부하며, 둘 다 비우면 문의는 DB에만 저장된다.
+운영자 알림용 Telegram bot을 `@BotFather`에서 만든 뒤 사용자가 bot에 먼저 메시지를 보낸다.
+`getUpdates` 응답의 `message.chat.id`를 확인해 `.env`에 설정한다. 봇 토큰과 수신자 ID 한 개 이상을 함께 설정한다.
+`ETAS_TELEGRAM_CHAT_ID`는 문의를 받는다. 개인 대화 ID인 경우 처리 알림의 기본 수신자로도 사용한다.
+`ETAS_TELEGRAM_RESULT_CHAT_ID`는 처리 결과 전용으로 지정하는 운영자의 개인 대화 ID다. 그룹을 결과 수신자로 설정할 수 없다.
 
 ```dotenv
 ETAS_TELEGRAM_BOT_TOKEN=
 ETAS_TELEGRAM_CHAT_ID=
+ETAS_TELEGRAM_RESULT_CHAT_ID=
 ```
 
 Bot API 연결 확인은 Telegram 공식 `getMe` 메서드로 할 수 있다. 토큰이 포함된 명령은 공유 셸 기록이나
@@ -285,7 +287,7 @@ ETAS_TRUST_PROXY_CIDRS에 전체 내부망을 넣지 말고 프록시 주소만 
 - 제출 이력과 Windows 작업 기록·실패 화면: 90일
 - 공단 결과 인증 링크: 7일
 - 서비스 문의는 전화번호와 문의 내용을 서버 DB에 90일 보관한다.
-- Telegram 알림을 설정하면 문의 정보가 전달되므로 처리방침과 동의문에서 외부 전송을 안내한다.
+- Telegram 처리 알림에는 접수 ID, 시각, 장치, 건수, 상태와 오류 코드만 전달한다. 문의 알림은 별도 설정이다.
 
 정식 공개 전에는 [개인정보·개인위치정보 출시 검토서](../docs/privacy-legal-review.md)의 출시 차단
 항목을 전부 완료해야 한다. 특히 운수회사/운전자 사이의 적법한 처리 근거와 위치정보사업·
@@ -394,7 +396,7 @@ curl -X POST http://127.0.0.1:3000/v1/itr-batches/배치ID/finalize \
 
 ### 6. 상태와 이력 API
 
-새 앱은 서버 접수까지만 안내한다. 아래 API는 운영 점검과 구버전 앱 호환을 위해 유지한다.
+앱은 접수 직후 USB 분리를 안내한다. 이후 Android 결과 알림과 업로드 내역에서 아래 API로 제출 상태와 집계를 확인한다.
 
 ```bash
 curl -H 'authorization: Bearer 로그인세션값' \
@@ -406,14 +408,8 @@ curl -H 'authorization: Bearer 로그인세션값' \
 
 주요 상태는 `RECEIVED`, `RETRY_WAIT`, `QUEUED`, `CONVERTING`, `VALIDATING`, `READY_TO_TRANSMIT`, `TRANSMITTING`, `SUCCESS`, `FAILED`, `STALLED`다. 최종 응답의 `validation`과 `transmission`에서 분석 및 공단 제출 집계를 확인한다.
 
-에이전트에서 결과 링크 수집을 켜고 전송을 완료하면 `transmission.resultUrl`에 7일간 유효한 결과 링크가 포함될 수 있다. 조회하려면 제출자 본인의 로그인 세션이 필요하다.
-링크의 공단 인증 폼은 `ETAS_MASTER_KEY`로 암호화되어 저장되며 링크 URL에는 공단
-`secure_Key`가 직접 포함되지 않는다.
-
-상태 확인:
-
-- `GET /health`: 서버는 동작하지만 에이전트가 꺼졌어도 HTTP 200. `agent.ok`로 구분한다.
-- `GET /ready`: 에이전트까지 준비됐을 때만 HTTP 200, 아니면 503.
+`GET /v1/submissions/:id/official-result`로 로그인한 사용자의 공단 웹 결과를 조회한다.
+조회용 폼과 결과는 암호화해 최대 7일 보관한다. 앱의 업로드 내역 API에는 원본 HTML, 인증 폼, Windows 경로와 원시 오류를 반환하지 않는다.
 
 ## 운영 주의사항
 

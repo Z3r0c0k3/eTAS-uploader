@@ -532,7 +532,7 @@ class PipelineTests(unittest.TestCase):
                 itr_preparer=FakeItrPreparer(),
                 store=store,
             )
-            with patch("etas_agent.pipeline.terminate_processes") as terminate, patch(
+            with patch("etas_agent.etas_client.terminate_processes") as terminate, patch(
                 "etas_agent.pipeline.save_desktop_screenshot"
             ):
                 pipeline._process(request)

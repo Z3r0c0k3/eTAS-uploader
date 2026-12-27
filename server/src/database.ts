@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { ResultStore } from "./result-store.js";
 import { APP_SESSION_DAYS } from "./domain.js";
 import { AppError } from "./app-error.js";
 import type {
@@ -107,6 +108,7 @@ export interface PrivacyConsentRecord {
 
 export class AppDatabase {
   private readonly db: DatabaseSync;
+  readonly results: ResultStore;
 
   constructor(databasePath: string) {
     mkdirSync(path.dirname(databasePath), { recursive: true });
@@ -244,6 +246,7 @@ export class AppDatabase {
     `);
     this.migrateAccountsToDevices();
     this.migrateSubmissionInputs();
+    this.results = new ResultStore(this.db);
     this.purgeExpiredInquiries(90);
   }
 

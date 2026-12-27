@@ -15,7 +15,7 @@ from .itr_archive import ItrArchivePreparer
 from .job_store import JobStore
 from .models import DeviceType, JobRecord, JobRequest, JobState, SubmitMode
 from .paths import resolve_dtr_file, resolve_itr_archive_file, validate_job_id
-from .ui import UiAutomationError, save_desktop_screenshot, terminate_processes
+from .ui import UiAutomationError, save_desktop_screenshot
 
 
 LOGGER = logging.getLogger(__name__)
@@ -240,11 +240,6 @@ class JobPipeline:
                     close()
                 except Exception:
                     LOGGER.exception("작업 종료 후 %s 프로그램 종료 실패", name)
-            if getattr(self.config, "capture_result_link", False) and request.mode is SubmitMode.TRANSMIT:
-                try:
-                    terminate_processes(names={"chrome.exe"})
-                except Exception:
-                    LOGGER.exception("작업 종료 후 Chrome 종료 실패")
             if source is not None and bool(getattr(self.config, "delete_inputs_after_job", True)):
                 try:
                     source.unlink(missing_ok=True)

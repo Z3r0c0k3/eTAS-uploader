@@ -23,8 +23,8 @@ validation_seconds = 600
 transmit_seconds = 900
 
 [ui]
-# 구버전 앱의 공단 결과 링크가 필요한 경우에만 사용합니다.
-capture_result_link = false
+# 공단 전송 결과 화면의 인증 폼을 수집합니다. eTASClient가 기본 브라우저를 열 수 있습니다.
+capture_result_link = true
 poll_seconds = 0.5
 
 [privacy]

@@ -32,14 +32,14 @@ export function homePage(): string {
           <div class="feature-grid">
             <article><span class="step">1</span><h3>계정 연결</h3><p>관리자가 발급한 앱 계정으로 로그인한 뒤 공단 eTAS 계정을 연결하고 운행기록장치 종류를 선택하세요.</p></article>
             <article><span class="step">2</span><h3>USB 연결</h3><p>ECO DTG-1000의 DTR 파일과 GNC-2000의 D20 파일을 읽습니다. ITR-100L은 DATA 폴더의 TXT를 한 곳에 모아 ZIP 파일로 보냅니다.</p></article>
-            <article><span class="step">3</span><h3>자동 처리</h3><p>서버에 접수한 기록은 변환과 검사를 거칩니다. 공단 전송을 켜면 검사 후 eTAS로 전송합니다.</p></article>
+            <article><span class="step">3</span><h3>자동 처리</h3><p>서버에 접수한 기록은 변환과 검사를 거칩니다. 공단 전송을 켜면 검사 후 eTAS로 전송합니다. 앱의 업로드 내역에서 처리 결과를 확인하세요.</p></article>
           </div>
         </section>
 
         <section class="section contrast">
           <div class="wrap split">
             <div><p class="eyebrow">FOR DRIVERS</p><h2>전송 범위는 직접 선택하세요</h2><p>설정에서 ‘공단 전송 사용’을 끄면 서버에서 변환과 검사까지만 진행합니다. 켜면 검사를 마친 기록을 공단 eTAS에 자동으로 제출합니다.</p></div>
-            <ul class="check-list"><li>공단 계정은 휴대폰에 저장하지 않음</li><li>USB 없이 파일이나 폴더 직접 선택 가능</li><li>진행 상태와 실패 사유를 한국어로 안내</li><li>광고나 복잡한 메뉴 없이 제출에 집중</li></ul>
+            <ul class="check-list"><li>공단 계정은 휴대폰에 저장하지 않음</li><li>USB 없이 파일이나 폴더 직접 선택 가능</li><li>Android에서 공단 제출 결과 알림 지원</li><li>광고나 복잡한 메뉴 없이 제출에 집중</li></ul>
           </div>
         </section>
 

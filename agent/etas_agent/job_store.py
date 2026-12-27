@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,6 +19,8 @@ class JobStore:
         self.jobs_dir = jobs_dir
         self.jobs_dir.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        # The form is a short-lived bridge to the polling server, not part of job history.
+        self._forms: dict[str, tuple[float, str]] = {}
 
     def _path(self, job_id: str) -> Path:
         return self.jobs_dir / f"{validate_job_id(job_id)}.json"
@@ -36,7 +39,10 @@ class JobStore:
     def get(self, job_id: str) -> JobRecord:
         with self._lock:
             with self._path(job_id).open("r", encoding="utf-8") as job_file:
-                return JobRecord.from_dict(json.load(job_file))
+                record = JobRecord.from_dict(json.load(job_file))
+            self._expire_forms()
+            record.transmission.result_form_json = self._forms.get(job_id, (0, ""))[1]
+            return record
 
     def exists(self, job_id: str) -> bool:
         return self._path(job_id).exists()
@@ -83,10 +89,23 @@ class JobStore:
                     deleted += 1
         return deleted
 
+    def _expire_forms(self) -> None:
+        now = time.monotonic()
+        for key, (deadline, _) in list(self._forms.items()):
+            if deadline <= now:
+                del self._forms[key]
+
     def _write(self, record: JobRecord) -> None:
         target = self._path(record.job_id)
         temporary = target.with_suffix(".json.tmp")
         with temporary.open("w", encoding="utf-8", newline="\n") as job_file:
-            json.dump(record.to_dict(), job_file, ensure_ascii=False, indent=2)
+            data = record.to_dict()
+            form = data["transmission"].pop("result_form_json", "")
+            json.dump(data, job_file, ensure_ascii=False, indent=2)
             job_file.flush()
         temporary.replace(target)
+        self._expire_forms()
+        if form:
+            self._forms[record.job_id] = (time.monotonic() + 15 * 60, form)
+        else:
+            self._forms.pop(record.job_id, None)

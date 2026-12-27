@@ -1,18 +1,17 @@
 import { Zip, ZipDeflate } from "fflate";
 import { ApiError, submitRecords } from "./api";
 import { isAndroid, ItrFolderPicker, materializeCandidate, stagedFile } from "./native-itr-folder";
-import type { Account, AppSettings, FileCandidate } from "./types";
+import type { Account, AppSettings, FileCandidate, Receipt } from "./types";
 
 async function digest(bytes: ArrayBuffer): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", bytes);
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function retry(action: () => Promise<unknown>) {
+async function retry<T>(action: () => Promise<T>) {
   for (let attempt = 0; ; attempt++) {
     try {
-      await action();
-      return;
+      return await action();
     } catch (error) {
       if (attempt >= 2 || !(error instanceof ApiError) || (error.status > 0 && error.status < 500)) throw error;
       await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
@@ -76,6 +75,7 @@ export async function uploadRecords(
   account: Account,
   records: FileCandidate[],
   report: (message: string) => void,
+  onReceipt?: (receipt: Receipt) => void,
 ) {
   if (!records.length) throw new Error("운행기록을 찾지 못했어요. USB 폴더와 장치 설정을 확인해주세요.");
   const invalid = records.find(record => !record.valid);
@@ -83,10 +83,17 @@ export async function uploadRecords(
   const { deviceType } = account;
   const archive = deviceType === "ITR_100L" || (deviceType === "GNC_2000" && records.length > 1);
   const route = !archive ? "submissions" : deviceType === "ITR_100L" ? "itr-archives" : "gnc-archives";
-  const send = (file: File, key: string) => retry(() => submitRecords(
-    settings.serverUrl, settings.token, account.id, settings.transmitEnabled ? "TRANSMIT" : "VALIDATE_ONLY",
-    file, key, route, account.updatedAt,
-  ));
+  const send = async (file: File, key: string) => {
+    const receipt = await retry(() => submitRecords(
+      settings.serverUrl, settings.token, account.id, settings.transmitEnabled ? "TRANSMIT" : "VALIDATE_ONLY",
+      file, key, route, account.updatedAt,
+    ));
+    // Each accepted file has its own result, even when a later file fails.
+    onReceipt?.(receipt);
+    if (receipt.state === "FAILED" || receipt.state === "STALLED") {
+      throw new Error("이전에 접수한 기록 처리에 문제가 있어요. 중복 전송을 막기 위해 관리자 확인이 필요합니다. 업로드 내역을 확인해주세요.");
+    }
+  };
   if (archive) {
     report("운행기록 " + records.length + "개를 모아 압축하고 있어요");
     const { file, key } = await packageRecords(records, deviceType);

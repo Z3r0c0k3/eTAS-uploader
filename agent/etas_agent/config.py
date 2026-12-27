@@ -31,7 +31,7 @@ class AgentConfig:
     delete_inputs_after_job: bool
     input_retention_days: int
     job_retention_days: int
-    capture_result_link: bool = False
+    capture_result_link: bool = True
 
     @classmethod
     def load(cls, path: Path) -> "AgentConfig":
@@ -81,7 +81,7 @@ class AgentConfig:
             conversion_timeout_seconds=int(timeouts.get("conversion_seconds", 900)),
             validation_timeout_seconds=int(timeouts.get("validation_seconds", 600)),
             transmit_timeout_seconds=int(timeouts.get("transmit_seconds", 900)),
-            capture_result_link=bool(ui.get("capture_result_link", False)),
+            capture_result_link=bool(ui.get("capture_result_link", True)),
             ui_poll_seconds=float(ui.get("poll_seconds", 0.5)),
             delete_inputs_after_job=bool(privacy.get("delete_inputs_after_job", True)),
             input_retention_days=int(privacy.get("input_retention_days", 7)),

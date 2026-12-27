@@ -10,6 +10,7 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
@@ -27,9 +28,8 @@ public class SecureTokenPlugin extends Plugin {
     @PluginMethod
     public void get(PluginCall call) {
         try {
-            String encoded = preferences().getString(TOKEN, "");
             JSObject result = new JSObject();
-            result.put("value", encoded.isEmpty() ? "" : decrypt(encoded));
+            result.put("value", readToken(getContext()));
             call.resolve(result);
         } catch (Exception error) {
             call.reject("보안 저장소에서 기기 인증을 읽을 수 없습니다", "SECURE_TOKEN_READ_FAILED", error);
@@ -44,7 +44,7 @@ public class SecureTokenPlugin extends Plugin {
             return;
         }
         try {
-            preferences().edit().putString(TOKEN, encrypt(value)).commit();
+            saveToken(getContext(), value);
             call.resolve();
         } catch (Exception error) {
             call.reject("기기 인증을 Android Keystore로 보호할 수 없습니다", "SECURE_TOKEN_WRITE_FAILED", error);
@@ -53,18 +53,46 @@ public class SecureTokenPlugin extends Plugin {
 
     @PluginMethod
     public void remove(PluginCall call) {
-        if (!preferences().edit().remove(TOKEN).commit()) {
-            call.reject("기기 인증을 삭제할 수 없습니다", "SECURE_TOKEN_DELETE_FAILED");
-            return;
+        if (clearToken(getContext())) call.resolve();
+        else call.reject("기기 인증을 삭제할 수 없습니다", "SECURE_TOKEN_DELETE_FAILED");
+    }
+
+    static void saveToken(Context context, String value) throws Exception {
+        synchronized (ResultNotifications.class) {
+            String previous;
+            try {
+                previous = readToken(context);
+            } catch (Exception unavailable) {
+                previous = "";
+            }
+            // Ordinary settings saves rewrite this same token. Only a new login changes ownership.
+            if (value.equals(previous)) return;
+            String encrypted = encrypt(value);
+            ResultNotifications.reset(context);
+            if (!preferences(context).edit().putString(TOKEN, encrypted).commit()) {
+                throw new IOException("Credential write failed");
+            }
         }
-        call.resolve();
     }
 
-    private SharedPreferences preferences() {
-        return getContext().getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    static boolean clearToken(Context context) {
+        synchronized (ResultNotifications.class) {
+            boolean removed = preferences(context).edit().remove(TOKEN).commit();
+            ResultNotifications.reset(context);
+            return removed;
+        }
     }
 
-    private String encrypt(String value) throws Exception {
+    private static SharedPreferences preferences(Context context) {
+        return context.getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE);
+    }
+
+    static String readToken(Context context) throws Exception {
+        String encoded = preferences(context).getString(TOKEN, "");
+        return encoded.isEmpty() ? "" : decrypt(encoded);
+    }
+
+    private static String encrypt(String value) throws Exception {
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, key());
         byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
@@ -74,7 +102,7 @@ public class SecureTokenPlugin extends Plugin {
         return Base64.encodeToString(packed.array(), Base64.NO_WRAP);
     }
 
-    private String decrypt(String encoded) throws Exception {
+    private static String decrypt(String encoded) throws Exception {
         ByteBuffer packed = ByteBuffer.wrap(Base64.decode(encoded, Base64.NO_WRAP));
         int ivLength = packed.getInt();
         if (ivLength < 12 || ivLength > 32 || packed.remaining() <= ivLength) {
@@ -89,7 +117,7 @@ public class SecureTokenPlugin extends Plugin {
         return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
     }
 
-    private SecretKey key() throws Exception {
+    private static SecretKey key() throws Exception {
         KeyStore keyStore = KeyStore.getInstance("AndroidKeyStore");
         keyStore.load(null);
         KeyStore.Entry existing = keyStore.getEntry(KEY_ALIAS, null);

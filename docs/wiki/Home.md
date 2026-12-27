@@ -10,6 +10,8 @@
 - 직접 운영하려면 [설치와 운영](09-Deployment-and-Operations.md)에서 필요한 프로그램과 인증서를 확인하세요.
 - 개발자는 [소스 저장소](https://github.com/Z3r0c0k3/eTAS-uploader)와 [테스트 안내](13-Testing-Troubleshooting-and-History.md)를 참고하세요.
 
+- [처리 알림과 공단 결과 확인](../10-result-notifications.md)
+
 ## 목차
 
 1. [프로젝트 개요](01-Project-Overview.md)

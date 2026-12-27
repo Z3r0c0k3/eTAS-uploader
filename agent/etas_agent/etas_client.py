@@ -112,7 +112,8 @@ def parse_result_form_html(value: str) -> dict[str, object]:
     if (
         parser.method != "POST"
         or parsed.scheme.casefold() != "https"
-        or parsed.hostname != ETAS_RESULT_ACTION_HOST
+        or parsed.netloc.casefold() != ETAS_RESULT_ACTION_HOST
+        or parsed.query or parsed.fragment
         or parsed.path != ETAS_RESULT_ACTION_PATH
     ):
         raise ValueError("공단 결과 폼의 전송 주소 또는 방식이 올바르지 않습니다")
@@ -178,9 +179,14 @@ class EtasClientUploader:
         ensure_transmittable(validation)
 
         transmission = self._transmit(window)
-        if self.config.capture_result_link:
-            self._close_analysis_result_popup(window.process_id())
-            transmission.result_form_json = self._capture_result_form(window)
+        if self.config.capture_result_link and transmission.succeeded:
+            # Reading the optional report happens after transmission. Never retry a
+            # completed upload because a popup, browser or report page failed.
+            try:
+                self._close_analysis_result_popup(window.process_id())
+                transmission.result_form_json = self._capture_result_form(window)
+            except Exception:
+                LOGGER.warning("공단 결과 조회 정보를 가져오지 못해 전송 집계만 사용합니다")
         return UploadResult(
             validation=validation,
             transmitted=True,

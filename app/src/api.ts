@@ -1,4 +1,4 @@
-import type { Account, SubmitMode } from "./types";
+import type { Account, AppSettings, OfficialResult, Receipt, Submission, SubmitMode } from "./types";
 
 interface ErrorEnvelope {
   error?: { code?: string; message?: string } | string;
@@ -174,31 +174,74 @@ export async function submitRecords(
   idempotencyKey: string,
   route: "itr-archives" | "gnc-archives" | "submissions" = "submissions",
   accountUpdatedAt?: string,
-): Promise<void> {
+): Promise<Receipt> {
   const form = new FormData();
   form.append("accountId", accountId);
   if (accountUpdatedAt) form.append("accountUpdatedAt", accountUpdatedAt);
   form.append("mode", mode);
   form.append("idempotencyKey", idempotencyKey);
   form.append("file", file, file.name);
-  const receipt = await jsonRequest<{ id: string; state: string }>(`${serverUrl}/v1/${route}`, {
+  const receipt = await jsonRequest<Receipt>(`${serverUrl}/v1/${route}`, {
     method: "POST",
     headers: authorization(token),
     body: form,
   });
-  if (!receipt.id || !receipt.state) throw new Error("접수 응답을 확인할 수 없습니다.");
-  if (receipt.state === "FAILED" || receipt.state === "STALLED") {
-    throw new Error("이전에 접수한 기록 처리에 문제가 있어요. 중복 전송을 막기 위해 관리자 확인이 필요합니다.");
+  if (!validSubmissionId(receipt.id) || !receipt.state) throw new Error("접수 응답을 확인할 수 없습니다.");
+  return receipt;
+}
+
+export function validSubmissionId(id: unknown): id is string {
+  return typeof id === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(id);
+}
+
+function submissionUrl(settings: AppSettings, id: string): string {
+  if (!validSubmissionId(id)) throw new Error("접수 번호가 올바르지 않습니다.");
+  return normalizeServerUrl(settings.serverUrl) + "/v1/submissions/" + encodeURIComponent(id);
+}
+
+export async function listSubmissions(settings: AppSettings, signal?: AbortSignal): Promise<Submission[]> {
+  const response = await jsonRequest<{ items: Submission[] }>(
+    normalizeServerUrl(settings.serverUrl) + "/v1/submissions",
+    { headers: authorization(settings.token), signal },
+    { limit: "100" },
+  );
+  if (!Array.isArray(response.items) || response.items.some(item => !validSubmissionId(item?.id))) {
+    throw new Error("업로드 내역을 읽을 수 없습니다.");
   }
+  return response.items;
+}
+
+export async function getSubmission(settings: AppSettings, id: string, signal?: AbortSignal): Promise<Submission> {
+  const result = await jsonRequest<Submission>(submissionUrl(settings, id), { headers: authorization(settings.token), signal });
+  if (result.id !== id) throw new Error("접수 번호가 일치하지 않습니다.");
+  return result;
+}
+
+export async function getOfficialResult(settings: AppSettings, id: string, signal?: AbortSignal): Promise<OfficialResult> {
+  return jsonRequest(submissionUrl(settings, id) + "/official-result", { headers: authorization(settings.token), signal });
+}
+
+export async function registerNotificationToken(settings: AppSettings, token: string, signal?: AbortSignal): Promise<void> {
+  await jsonRequest(normalizeServerUrl(settings.serverUrl) + "/v1/notifications/device", {
+    method: "PUT", signal,
+    headers: { ...authorization(settings.token), "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  });
+}
+
+export async function revokeNotificationToken(settings: AppSettings, signal?: AbortSignal): Promise<void> {
+  await jsonRequest(normalizeServerUrl(settings.serverUrl) + "/v1/notifications/device", {
+    method: "DELETE", signal, headers: authorization(settings.token),
+  });
 }
 
 export async function checkServer(serverUrl: string): Promise<{ ok: boolean; agent?: { ok?: boolean } }> {
   return jsonRequest(`${normalizeServerUrl(serverUrl)}/health`);
 }
 
-async function jsonRequest<T>(url: string, init: RequestInit = {}): Promise<T> {
+async function jsonRequest<T>(url: string, init: RequestInit = {}, query?: Record<string, string>): Promise<T> {
   // Also validate URLs restored from earlier installations before sending any credentials or files.
-  const endpoint = normalizeServerUrl(url);
+  const endpoint = normalizeServerUrl(url) + (query ? "?" + new URLSearchParams(query) : "");
   let response: Response;
   try {
     response = await fetch(endpoint, { ...init, redirect: "error", cache: "no-store" });

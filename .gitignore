@@ -69,3 +69,10 @@ GoogleService-Info.plist
 [Gg][Nn][Cc]/
 samples/
 temp.html
+
+# Local messaging credentials
+*firebase*.json
+service-account*.json
+*serviceAccount*.json
+application_default_credentials.json
+secrets/

@@ -95,3 +95,15 @@ describe("자동 제출", () => {
     expect(payloads[0].get("idempotencyKey")).toEqual(payloads[1].get("idempotencyKey"));
   });
 });
+
+it("DTR 일괄 전송 도중 중단돼도 이미 접수한 항목과 즉시 완료된 결과를 순서대로 알려준다", async () => {
+  const request = vi.fn().mockResolvedValueOnce(Response.json({ id: "first", state: "RECEIVED" }))
+    .mockResolvedValueOnce(Response.json({ id: "second", state: "SUCCESS" }))
+    .mockResolvedValueOnce(Response.json({ id: "third", state: "FAILED" }));
+  vi.stubGlobal("fetch", request);
+  const records = candidatesFrom(["a", "b", "c"].map(name => record(name + ".dtr", name.repeat(72))), "ECO_DTG_1000");
+  const accepted = vi.fn();
+  await expect(uploadRecords({ ...settings, transmitEnabled: true }, { ...account, deviceType: "ECO_DTG_1000" },
+    records, vi.fn(), accepted)).rejects.toThrow("관리자 확인");
+  expect(accepted.mock.calls.map(([receipt]) => receipt.id)).toEqual(["first", "second", "third"]);
+});

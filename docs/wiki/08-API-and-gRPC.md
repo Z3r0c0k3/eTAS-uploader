@@ -26,6 +26,11 @@
 
 새 작업은 HTTP 202로 응답하고 같은 키와 같은 입력을 다시 접수하면 기존 작업을 반환합니다. `GET /v1/submissions`와 `GET /v1/submissions/:id`에서 작업 정보를 조회할 수 있습니다. 기존 ITR 분할 전송 방식은 `/v1/itr-batches`에 남아 있습니다.
 
+## 처리 알림과 내역
+
+- `PUT /v1/notifications/device`에서 현재 로그인에 FCM 토큰을 연결하고 `DELETE`로 해제합니다.
+- `GET /v1/submissions/:id/official-result`는 로그인한 사용자에게 본인의 공단 결과만 반환합니다. 세부 상태는 [결과 알림 문서](../10-result-notifications.md)를 참조하세요.
+
 ## 관리자와 문의
 
 - `POST /v1/public/inquiries`에서 서비스 문의를 받습니다. 계정은 관리자가 발급합니다.

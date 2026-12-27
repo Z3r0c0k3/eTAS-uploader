@@ -10,12 +10,16 @@ const mock = vi.hoisted(() => ({
   login: vi.fn(), logout: vi.fn(), load: vi.fn(), save: vi.fn(), clear: vi.fn(), erase: vi.fn(), resetUsb: vi.fn(),
   privacyConfig: vi.fn(), consent: vi.fn(), updateAccount: vi.fn(),
   update: { check: vi.fn(), download: vi.fn(), requestPermission: vi.fn(), install: vi.fn() },
+  notifications: { configure: vi.fn(), watch: vi.fn(), consume: vi.fn(), reset: vi.fn(), addListener: vi.fn() },
+  tapped: undefined as (() => void) | undefined,
+  tokenChanged: undefined as (() => void) | undefined,
+  registerToken: vi.fn(), revokeToken: vi.fn(), submissions: vi.fn(), detail: vi.fn(), result: vi.fn(),
   attached: undefined as (() => void) | undefined,
 }));
 
 vi.mock("@capacitor/core", () => ({
   Capacitor: { getPlatform: () => "android" },
-  registerPlugin: (name: string) => name === "AppUpdate" ? mock.update : {},
+  registerPlugin: (name: string) => name === "AppUpdate" ? mock.update : name === "ResultNotifications" ? mock.notifications : {},
 }));
 vi.mock("./native-itr-folder", () => ({
   isAndroid: true, usesNativeItrFolderPicker: () => true,
@@ -37,6 +41,8 @@ vi.mock("./upload", () => ({ uploadRecords: mock.upload }));
 vi.mock("./api", async importOriginal => ({
   ...await importOriginal<typeof import("./api")>(),
   getPrivacyStatus: mock.privacy, listAccounts: mock.accounts,
+  registerNotificationToken: mock.registerToken, revokeNotificationToken: mock.revokeToken,
+  listSubmissions: mock.submissions, getSubmission: mock.detail, getOfficialResult: mock.result,
   getPrivacyConfig: mock.privacyConfig, acceptCurrentPrivacy: mock.consent,
   login: mock.login, logout: mock.logout, deleteDeviceData: mock.erase, updateAccount: mock.updateAccount,
 }));
@@ -56,6 +62,16 @@ beforeEach(() => {
   mock.login.mockResolvedValue({ device: { name: "driver2" }, token: "fresh" });
   mock.privacyConfig.mockResolvedValue({ privacyVersion: "v1", locationTermsVersion: "v2", legalReady: true });
   vi.stubGlobal("confirm", () => true);
+  const flags = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => flags.get(key), setItem: (key: string, value: string) => flags.set(key, value) });
+  mock.notifications.configure.mockResolvedValue({ enabled: true, token: "push" });
+  mock.notifications.watch.mockResolvedValue(undefined);
+  mock.notifications.consume.mockResolvedValue({});
+  mock.notifications.addListener.mockImplementation(async (name, fn) => {
+    const key = name === "resultTapped" ? "tapped" : "tokenChanged";
+    mock[key] = fn;
+    return { remove: () => { if (mock[key] === fn) mock[key] = undefined; } };
+  });
   mock.attached = undefined;
   mock.update.check.mockResolvedValue({ available: false });
   mock.pendingUsb.mockResolvedValue({ pending: false });
@@ -85,8 +101,8 @@ it("콜드 스타트에서는 동의와 계정을 확인한 후 한 번만 자�
   expect(mock.upload).toHaveBeenCalledTimes(1);
   expect(mock.upload.mock.calls[0][2][0].native.sessionId).toBe("session");
   expect(mock.releaseSession).toHaveBeenCalledTimes(1);
-  expect(document.body.textContent).toContain("접수됐어요");
-  expect(document.body.textContent).not.toContain("이력");
+  expect(document.body.textContent).toContain("운행기록이 업로드 되었어요.");
+  expect(document.body.textContent).toContain("업로드 내역");
 });
 
 it("실행 중 USB를 꽂으면 보내고 오류가 나도 임시 세션을 정리한다", async () => {
@@ -98,7 +114,7 @@ it("실행 중 USB를 꽂으면 보내고 오류가 나도 임시 세션을 정�
   expect(mock.upload).toHaveBeenCalledTimes(1);
   expect(mock.releaseSession).toHaveBeenLastCalledWith([expect.objectContaining({ name: "trip.TXT" })]);
   expect(document.body.textContent).toContain("압축 실패");
-  expect(document.body.textContent).not.toContain("접수됐어요");
+  expect(document.body.textContent).not.toContain("운행기록이 업로드 되었어요.");
 });
 
 it("취소하거나 권한을 받지 못하면 전송하지 않는다", async () => {
@@ -128,7 +144,7 @@ it("최신 약관에 동의하지 않은 기기는 USB를 읽지 않는다", asy
   expect(document.body.textContent).toContain("개인정보 안내 확인");
 });
 
-const newer = { available: true, versionCode: 5, version: "1.2.2", size: 5_000_000 };
+const newer = { available: true, versionCode: 6, version: "1.2.3", size: 5_000_000 };
 
 it("업데이트 확인 실패는 자동 제출을 막지 않고 설정에서 재시도할 수 있다", async () => {
   mock.update.check.mockRejectedValueOnce(new Error("릴리스 없음"));
@@ -149,18 +165,18 @@ it("새 버전 설치는 사용자가 선택하고 권한을 허용한 뒤에만
   mock.update.download.mockResolvedValue({ canInstall: false });
   mock.update.requestPermission.mockRejectedValueOnce(new Error("설치 거부"));
   await mount();
-  expect(document.body.textContent).toContain("1.2.2");
+  expect(document.body.textContent).toContain("1.2.3");
   expect(mock.update.download).not.toHaveBeenCalled();
   await click("나중에");
-  expect(document.body.textContent).not.toContain("1.2.2");
+  expect(document.body.textContent).not.toContain("1.2.3");
   await click("설정");
   await click("업데이트");
-  expect(mock.update.download).toHaveBeenCalledWith({ versionCode: 5 });
+  expect(mock.update.download).toHaveBeenCalledWith({ versionCode: 6 });
   expect(mock.update.install).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("설치 거부");
   await click("업데이트");
   expect(mock.update.requestPermission).toHaveBeenCalledTimes(2);
-  expect(mock.update.install).toHaveBeenCalledWith({ versionCode: 5 });
+  expect(mock.update.install).toHaveBeenCalledWith({ versionCode: 6 });
 });
 
 it("업데이트 파일을 받는 중 USB 제출이 시작되면 설치 화면을 띄우지 않는다", async () => {
@@ -315,4 +331,149 @@ it("서버 계정 삭제는 로그아웃과 별개로 동작하고 삭제 실패
   expect(mock.logout).not.toHaveBeenCalled();
   expect(mock.clear).toHaveBeenCalledTimes(1);
   expect(mock.resetUsb).toHaveBeenCalledTimes(1);
+});
+
+const successful = {
+  id: "r1", originalFileName: "DATA.zip", createdAt: "2026-12-20T07:22:35Z", updatedAt: "2026-12-20T07:23:35Z",
+  mode: "TRANSMIT", state: "SUCCESS", accountAlias: "trip", deviceType: "ITR_100L", fileCount: 12,
+  validation: { total: 12, transferable: 11, rejected: 1 }, transmission: { total: 11, succeeded: 10, failed: 1 },
+};
+const validation = {
+  ...successful, id: "v1", state: "READY_TO_TRANSMIT", mode: "VALIDATE_ONLY", originalFileName: "test.D20",
+};
+const failed = {
+  ...successful, id: "f1", state: "FAILED", errorCode: "ETAS_LOGIN_FAILED", errorMessage: "sensitive details",
+  originalFileName: "fail.dtr", transmission: {}, validation: {},
+};
+
+it("업로드 내역은 빈 상태와 조회 실패에서 새로고침하고 실패, 검사, 부분 성공을 구분한다", async () => {
+  mock.submissions.mockResolvedValue([]);
+  mock.detail.mockImplementation(async (_, id) => [successful, failed, validation].find(item => item.id === id));
+  mock.result.mockResolvedValue({ status: "available", rows: [
+    [{ label: "차량", value: "A" }, { label: "필드", value: "<img onerror=alert(1)>" }],
+    [{ label: "차량", value: "B" }],
+  ] });
+  await mount();
+  expect(mock.submissions).not.toHaveBeenCalled();
+  await click("업로드 내역");
+  expect(document.body.textContent).toContain("아직 업로드한 기록이 없어요");
+  mock.submissions.mockRejectedValueOnce(new Error("sensitive details")).mockResolvedValue([successful, failed, validation]);
+  await click("새로고침");
+  expect(document.body.textContent).toContain("다시 시도");
+  await click("다시 시도");
+  expect(document.body.textContent).toContain("성공 10건 · 실패 1건 · 전송 불가 1건");
+  await click("fail.dtr");
+  expect(document.body.textContent).toContain("공단 계정을 확인");
+  expect(document.body.textContent).not.toContain("sensitive details");
+  await click("내역 목록");
+  await click("test.D20");
+  expect(document.body.textContent).toContain("공단에 보내지 않았어요");
+  expect(document.body.textContent).not.toContain("전송 성공");
+  expect(mock.result).not.toHaveBeenCalled();
+  await click("내역 목록");
+  await click("DATA.zip");
+  expect(mock.result).toHaveBeenCalledWith(expect.anything(), "r1", expect.anything());
+  expect(document.querySelectorAll(".official-cards li")).toHaveLength(2);
+  expect(document.body.textContent).not.toContain("onerror");
+  expect(document.querySelector(".official-cards li:first-child dd")?.textContent).toBe("A");
+  expect(document.querySelector(".official-cards li:last-child dd")?.textContent).toBe("B");
+});
+
+it("알림에서 해당 접수 번호만 열고 다른 알림으로 이동하면 이전 결과를 버린다", async () => {
+  mock.notifications.consume.mockResolvedValueOnce({ submissionId: "r1" });
+  mock.detail.mockImplementation(async (_, id) => id === "r1" ? successful : failed);
+  let finish!: (value: unknown) => void;
+  mock.result.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  await mount();
+  expect(document.body.textContent).toContain("업로드 상세");
+  expect(mock.submissions).not.toHaveBeenCalled();
+  expect(mock.detail.mock.calls[0][1]).toBe("r1");
+  mock.notifications.consume.mockResolvedValueOnce({ submissionId: "f1" });
+  await act(async () => mock.tapped!());
+  expect(document.body.textContent).toContain("fail.dtr");
+  await act(async () => finish({ status: "available", rows: [[{ label: "이전 결과", value: "A" }]] }));
+  expect(document.body.textContent).not.toContain("이전 결과");
+});
+
+it("전송 접수 건별로 등록하며 뒤 파일이 실패해도 앞선 파일은 추적한다", async () => {
+  mock.pendingUsb.mockResolvedValueOnce({ pending: true });
+  mock.consumeUsb.mockResolvedValueOnce(attached);
+  mock.upload.mockImplementationOnce(async (_, _a, _b, _c, accepted) => {
+    accepted({ id: "one", state: "RECEIVED" });
+    accepted({ id: "two", state: "SUCCESS" });
+    throw new Error("후속 파일 오류");
+  });
+  await mount();
+  expect(mock.notifications.watch.mock.calls).toEqual([[{ ids: ["one"] }], [{ ids: ["two"] }]]);
+  expect(mock.registerToken).toHaveBeenCalledWith(expect.anything(), "push", expect.anything());
+  expect(document.body.textContent).toContain("접수 내역 2건");
+  expect(document.body.textContent).not.toContain("운행기록이 업로드 되었어요.");
+  mock.notifications.configure.mockResolvedValueOnce({ enabled: true, token: "new" });
+  await act(async () => mock.tokenChanged!());
+  expect(mock.registerToken).toHaveBeenLastCalledWith(expect.anything(), "new", expect.anything());
+});
+
+it("이미 전송을 켜 둔 사용자는 업데이트 후 한 번만 알림 권한을 요청한다", async () => {
+  mock.notifications.configure.mockResolvedValue({ enabled: false });
+  await mount();
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  const prompted = mock.notifications.configure.mock.calls.filter(([input]) => input.requestPermission);
+  expect(prompted).toHaveLength(1);
+  await click("설정");
+  expect(document.body.textContent).toContain("결과 알림 허용");
+});
+
+it("검사 전용은 알림을 등록하지 않고 첫 전송 설정 시 권한을 한 번만 요청한다", async () => {
+  mock.load.mockResolvedValue({ serverUrl: "https://etas.example", token: "local", deviceName: "driver",
+    defaultAccountId: "car", transmitEnabled: false });
+  mock.notifications.configure.mockResolvedValue({ enabled: false });
+  mock.pendingUsb.mockResolvedValueOnce({ pending: true });
+  mock.consumeUsb.mockResolvedValueOnce(attached);
+  mock.upload.mockImplementationOnce(async (_, _a, _b, _c, accepted) => accepted({ id: "check", state: "RECEIVED" }));
+  await mount();
+  expect(mock.notifications.watch).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("검사 요청");
+  expect(mock.revokeToken).toHaveBeenCalled();
+  await click("설정");
+  for (let i = 0; i < 3; i++) await act(async () => document.querySelector<HTMLInputElement>('[role="switch"]')!.click());
+  const promptCalls = () => mock.notifications.configure.mock.calls.filter(([input]) => input.requestPermission);
+  expect(promptCalls()).toHaveLength(1);
+  await click("결과 알림 허용");
+  expect(promptCalls()).toHaveLength(2);
+});
+
+it("내역 접근 시 인증이 만료되면 알림과 폴더 권한, 세션을 함께 초기화한다", async () => {
+  mock.submissions.mockRejectedValue(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await mount();
+  await click("업로드 내역");
+  expect(mock.notifications.reset).toHaveBeenCalled();
+  expect(mock.resetUsb).toHaveBeenCalled();
+  expect(mock.clear).toHaveBeenCalled();
+  expect(document.body.textContent).toContain("다시 로그인");
+});
+
+it("백그라운드에서는 조회하지 않고 다시 열 때 처리 중인 내역과 알림 권한을 갱신한다", async () => {
+  mock.submissions.mockResolvedValue([{ ...successful, state: "TRANSMITTING" }]);
+  await mount();
+  await click("업로드 내역");
+  expect(document.body.textContent).toContain("공단 전송 중");
+  const count = mock.submissions.mock.calls.length;
+  const configured = mock.notifications.configure.mock.calls.length;
+  const visibility = vi.spyOn(document, "hidden", "get");
+  try {
+    visibility.mockReturnValue(true);
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(mock.submissions).toHaveBeenCalledTimes(count);
+    expect(mock.notifications.configure).toHaveBeenCalledTimes(configured);
+    visibility.mockReturnValue(false);
+    mock.submissions.mockResolvedValue([successful]);
+    mock.notifications.configure.mockResolvedValueOnce({ enabled: false });
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+    expect(mock.submissions).toHaveBeenCalledTimes(count + 1);
+    expect(mock.notifications.configure).toHaveBeenCalledTimes(configured + 1);
+    expect(mock.revokeToken).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain("전송 성공");
+  } finally {
+    visibility.mockRestore();
+  }
 });

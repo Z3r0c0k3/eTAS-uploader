@@ -9,6 +9,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(ItrFolderPickerPlugin.class);
         registerPlugin(SecureTokenPlugin.class);
         registerPlugin(AppUpdatePlugin.class);
+        registerPlugin(ResultNotificationsPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

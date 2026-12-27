@@ -2,7 +2,8 @@ import { APP_SESSION_DAYS } from "./domain.js";
 import type { LegalProfile } from "./config.js";
 import { publicPage } from "./public-ui.js";
 
-export const PRIVACY_VERSION = "2026-12-28";
+export const PRIVACY_EFFECTIVE_DATE = "2026-12-28";
+export const PRIVACY_VERSION = PRIVACY_EFFECTIVE_DATE + ".2";
 export const LOCATION_TERMS_VERSION = "2026-12-14";
 
 export function privacyPage(legal: LegalProfile): string {
@@ -11,7 +12,7 @@ export function privacyPage(legal: LegalProfile): string {
     "eTAS 간편 제출 서비스의 개인정보 처리 목적, 항목, 보유기간과 이용자 권리를 안내합니다.",
     "privacy",
     `<main class="subpage wrap legal-document">
-      <section class="subpage-title"><p class="eyebrow">PRIVACY</p><h1>개인정보처리방침</h1><p>시행일 ${PRIVACY_VERSION}</p></section>
+      <section class="subpage-title"><p class="eyebrow">PRIVACY</p><h1>개인정보처리방침</h1><p>시행일 ${PRIVACY_EFFECTIVE_DATE}</p></section>
       ${legalNotice(legal)}
       <section class="legal-section"><h2>1. 처리자와 책임자</h2><p>${processingRoleDescription(legal)}</p><ul><li><strong>대표자</strong> ${value(legal.representativeName)}</li><li><strong>주소</strong> ${value(legal.address)}</li><li><strong>운영 처리 구조</strong> ${value(processingRoleLabel(legal.processingRole))}</li><li><strong>개인정보 보호책임자</strong> ${value(legal.privacyOfficer)}</li><li><strong>권리행사·고충 연락처</strong> ${value(legal.privacyContact)} / ${value(legal.servicePhone)}</li></ul></section>
       <section class="legal-section"><h2>2. 처리 목적·항목·보유기간</h2><table><thead><tr><th>목적</th><th>처리 항목</th><th>보유기간</th></tr></thead><tbody>
@@ -19,12 +20,14 @@ export function privacyPage(legal: LegalProfile): string {
         <tr><td>로그인 유지와 동의 확인</td><td>세션 토큰 해시, 세션 만료 시각, 약관 버전·동의시각·접속정보 해시</td><td>로그인은 최대 ${APP_SESSION_DAYS}일간 유효하며, 동의 기록은 앱 계정 삭제 시까지 보관합니다.</td></tr>
         <tr><td>공단 계정 연동</td><td>계정 별칭, eTAS 아이디, 암호화된 비밀번호, 운행기록장치 종류</td><td>계정 변경·삭제 또는 서비스 탈퇴 시까지</td></tr>
         <tr><td>운행기록 변환·검사·전송</td><td>DTR·D20·TXT 원본과 파일명, 차량·운전자 식별정보, 운행시각·위치·속도 등 파일에 포함된 정보, 파일 크기·해시, 중복 접수 방지 키, 처리 결과</td><td>원본은 작업 종료 즉시 파기(장애·재시도 시 최대 7일), 제출 이력은 90일</td></tr>
+        <tr><td>공단 결과 확인</td><td>공단 결과 조회용 인증 정보, 해당 제출의 전송 시각·처리 건수·상태</td><td>서버에서 암호화해 최대 7일 보관합니다. 제출 이력과 전송 프로그램의 집계는 90일 보관합니다.</td></tr>
+        <tr><td>Android 결과 알림</td><td>알림을 허용하고 푸시를 구성한 경우 기기별 알림 토큰과 로그인 연결 정보</td><td>로그아웃, 로그인 만료, 사용 중지 또는 알림 설정 해제 시 연결을 중단합니다. 앱이 오프라인일 때 휴대폰 설정을 변경하면 서버 반영이 늦어질 수 있습니다.</td></tr>
         <tr><td>서비스 문의</td><td>전화번호, 문의 내용</td><td>접수일부터 90일</td></tr>
       </tbody></table>
       <p>관리자가 기존 기기를 계정에 연결하면 해당 기기에 등록된 공단 계정과 제출 이력을 앱에서 사용할 수 있습니다. 다른 기기에서 로그인하거나 로그아웃하면 기존 로그인은 해제됩니다. 관리자가 비밀번호를 재설정하거나 계정 사용을 중지해도 로그인이 해제됩니다. 사용 중지 후에도 계정 정보는 삭제 요청 전까지 보관합니다.</p>
       <p>Android USB 자동 업로드를 설정하면 USB 연결 시 사용자가 허용한 폴더의 운행기록을 서버에 보냅니다. ITR-100L의 TXT 파일이나 GNC-2000의 여러 D20 파일은 한 폴더로 모아 압축해 보냅니다. 운행기록을 마케팅, 프로파일링 또는 별도 분석에 사용하지 않습니다.</p></section>
       <section class="legal-section"><h2>3. 처리 근거와 공단 전송</h2><p>앱 계정 관리와 운행기록 제출에 필요한 정보는 이용자가 요청한 서비스 계약의 체결·이행을 위해 처리합니다. 개인위치정보가 포함될 수 있는 운행기록의 처리는 별도 동의를 받습니다.</p><p>이용자가 <strong>공단 전송</strong>을 켜고 제출한 경우 한국교통안전공단 eTAS에 운행기록과 계정 인증정보가 전송됩니다. 전송된 자료는 공단의 법령과 처리방침에 따라 관리되며, 서비스에서 공단 보관 자료를 대신 삭제할 수 없습니다.</p></section>
-      <section class="legal-section"><h2>4. 외부 서비스와 국외 처리</h2><p>문의 접수 알림을 설정한 경우 관리자에게 Telegram Bot API로 전화번호와 문의 내용을 전송합니다. Telegram의 서버 운영 위치에 따라 정보가 국외에서 처리될 수 있으며, 문의자는 전송 동의를 거부할 수 있으나 이 경우 웹 문의 접수가 제한됩니다. 서버와 Windows 처리 환경은 운영자가 직접 관리합니다. 다른 알림·광고 등 외부 수탁자를 추가할 경우 수탁자·업무·보관 장소를 이 방침에 공개하고 필요한 절차를 먼저 완료합니다.</p></section>
+      <section class="legal-section"><h2>4. 외부 서비스와 국외 처리</h2><p>Android에서 앱 알림을 허용하고 Firebase Cloud Messaging이 설정된 경우, Google에 기기별 알림 토큰, 접수 ID와 성공·실패 구분을 전달해 알림을 보냅니다. Android 설정에서 알림을 거부하거나 끌 수 있고, 이 경우에도 앱에서 직접 내역을 볼 수 있습니다. 운영자 알림을 설정한 경우 Telegram Bot API로 운영자의 개인 대화에 접수 ID, 처리 시각, 장치 유형, 파일 수, 검사·전송 건수, 처리 상태와 오류 코드를 보냅니다. 처리 결과 알림에는 차량번호, 파일명, 운행 위치와 계정 정보를 포함하지 않습니다. Google과 Telegram을 통한 처리 과정에서 정보가 국외에서 처리될 수 있습니다.</p><p>문의 접수 알림을 설정한 경우 관리자에게 Telegram Bot API로 전화번호와 문의 내용을 전송합니다. Telegram의 서버 운영 위치에 따라 정보가 국외에서 처리될 수 있으며, 문의자는 전송 동의를 거부할 수 있으나 이 경우 웹 문의 접수가 제한됩니다. 서버와 Windows 처리 환경은 운영자가 직접 관리합니다. 다른 알림·광고 등 외부 수탁자를 추가할 경우 수탁자·업무·보관 장소를 이 방침에 공개하고 필요한 절차를 먼저 완료합니다.</p></section>
       <section class="legal-section"><h2>5. 파기와 보호조치</h2><ul><li>앱 비밀번호와 세션 토큰은 서버에 단방향 해시로만 저장합니다. 공단 eTAS 비밀번호는 AES-256-GCM으로 암호화합니다.</li><li>앱의 세션 토큰은 iOS Keychain 또는 Android Keystore 기반 암호화 저장소에 보관합니다.</li><li>전송 구간은 HTTPS를 사용하고 서버와 Windows 에이전트는 운영 전 mTLS로 전환합니다.</li><li>원본 파일은 작업 종료 후 서버와 Windows VM에서 자동 삭제하며 변환 파일도 삭제합니다.</li><li>관리자 화면은 공개 메뉴에서 분리하고 내부망 허용목록, 비밀번호·TOTP·CSRF 방어를 함께 적용합니다.</li><li>보유기간이 지난 DB 기록과 파일은 복구하기 어렵게 파기합니다.</li></ul></section>
       <section class="legal-section"><h2>6. 이용자의 권리</h2><p>이용자는 개인정보 열람, 정정, 삭제, 처리정지 및 동의 철회를 요구할 수 있습니다. 앱 설정에서 <strong>앱 계정과 내 정보 삭제</strong>를 선택하면 앱 계정과 연결된 자료를 삭제합니다. 그 밖의 요청은 위 연락처로 보내주세요. 본인 확인 후 처리 결과를 안내합니다.</p></section>
       <section class="legal-section"><h2>7. 개인위치정보</h2><p>운행기록에는 과거 운행 위치가 포함될 수 있습니다. 처리 목적, 동의 철회와 권리행사 방법은 <a href="/location-terms"><strong>개인위치정보 처리 안내</strong></a>에서 별도로 확인할 수 있습니다.</p></section>

@@ -1101,16 +1101,43 @@ test("영속 작업 큐가 DTR을 Windows 에이전트에 전달하고 최종 �
   assert.equal(agent.submitted[1].inputFileName, "submission-itr.tar.gz");
   await assert.rejects(stat(archivePath), { code: "ENOENT" });
 
-  const resultApp = await buildApp(testConfig(dataDir), { agent, workerEnabled: false });
+  const resultApp = await buildApp(testConfig(dataDir), {
+    agent, workerEnabled: false,
+    resultServices: { push: { send: async () => "sent" } },
+  });
   const resultPage = await (async () => {
     const url = new URL(resultUrl).pathname;
     assert.equal((await resultApp.inject({ method: "GET", url })).statusCode, 401);
+    const official = "/v1/submissions/submission-1/official-result";
+    const notify = "/v1/notifications/device";
+    assert.equal((await resultApp.inject({ method: "GET", url: official })).statusCode, 401);
+    assert.equal((await resultApp.inject({ method: "PUT", url: notify, payload: {} })).statusCode, 401);
     await provision(dataDir, "another");
     const load = async (name: string) => {
       const login = await resultApp.inject({
         method: "POST", url: "/v1/auth/login", payload: loginPayload(name),
       });
-      return resultApp.inject({ method: "GET", url, headers: { authorization: `Bearer ${login.json().token}` } });
+      const headers = { authorization: `Bearer ${login.json().token}` };
+      const status = await resultApp.inject({ method: "GET", url: official, headers });
+      if (name === "another") {
+        assert.equal(status.statusCode, 404);
+      } else {
+        assert.equal(status.statusCode, 200);
+        assert.equal(status.headers["cache-control"], "no-store");
+        assert.deepEqual(status.json(), { status: "pending", rows: [] });
+        const history = await resultApp.inject({ method: "GET", url: "/v1/submissions", headers });
+        assert.equal(history.headers["cache-control"], "no-store");
+        assert.doesNotMatch(history.body, /resultUrl|result_url|secret-token|staged_path|raw_status|result_form_json/);
+        assert.equal(history.json().items.find((s: { id: string }) => s.id === "submission-1").transmission.succeeded, 10);
+        const subscription = "test-installation-registration";
+        assert.equal((await resultApp.inject({ method: "PUT", url: notify, headers, payload: { token: "bad" } })).statusCode, 400);
+        assert.equal((await resultApp.inject({ method: "PUT", url: notify, headers, payload: { token: subscription } })).statusCode, 204);
+        const getToken = () => database.results.target(device.id, hashToken(login.json().token), secrets);
+        assert.equal(getToken(), subscription);
+        assert.equal((await resultApp.inject({ method: "DELETE", url: notify, headers })).statusCode, 204);
+        assert.equal(getToken(), undefined);
+      }
+      return resultApp.inject({ method: "GET", url, headers });
     };
     assert.equal((await load("another")).statusCode, 410);
     await provision(dataDir, "driver", device.id);

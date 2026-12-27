@@ -41,6 +41,7 @@ import type {
   SubmissionRecord,
   SubmitMode,
 } from "./domain.js";
+import { FirebaseSender, ResultDelivery, type ResultServices } from "./result-delivery.js";
 import { SubmissionWorker } from "./worker.js";
 import { isIpAllowed } from "./network.js";
 import {
@@ -60,6 +61,7 @@ const MAX_BATCH_FILES = 2_000;
 export interface BuildAppOptions {
   agent?: AgentPort;
   inquiryNotifier?: InquiryNotifier;
+  resultServices?: ResultServices;
   workerEnabled?: boolean;
 }
 
@@ -102,6 +104,15 @@ export async function buildApp(
       ? new TelegramInquiryNotifier(config.telegram.botToken, config.telegram.chatId)
       : undefined
   );
+  const telegram = config.telegram.botToken && config.telegram.resultChatId
+    ? new TelegramInquiryNotifier(config.telegram.botToken, config.telegram.resultChatId)
+    : undefined;
+  const services: ResultServices = options.resultServices ?? {
+    push: config.fcmProjectId ? new FirebaseSender(config.fcmProjectId) : undefined,
+    telegram: telegram && (item => telegram.sendResult(item)),
+  };
+  const delivery = new ResultDelivery(database, secrets, services,
+    (message, details) => app.log.warn(details, message));
   const agent =
     options.agent ??
     new AgentClient({
@@ -124,6 +135,7 @@ export async function buildApp(
 
   await purgeStoredInputs(database, config.dataDir, 7, app);
   database.purgeExpiredResultLinks();
+  database.results.purgeExpiredDevices();
   database.purgeExpiredSubmissionHistory(90);
   const privacyHousekeepingTimer = setInterval(() => {
     void runPrivacyHousekeeping(database, config.dataDir, app);
@@ -147,8 +159,9 @@ export async function buildApp(
     });
   });
 
-  app.addHook("onRequest", async (request) => {
+  app.addHook("onRequest", async (request, reply) => {
     const pathname = request.routeOptions.url ?? request.url.split("?", 1)[0] ?? "";
+    if (pathname.startsWith("/v1/submissions")) reply.header("cache-control", "no-store");
     const adminRoute = pathname === "/admin"
       || pathname.startsWith("/admin/")
       || pathname.startsWith("/v1/admin/");
@@ -511,6 +524,22 @@ export async function buildApp(
 
   app.post("/v1/auth/logout", { bodyLimit: 1024 }, async (request, reply) => {
     database.endAppSession(sessionHash(request));
+    return reply.status(204).send();
+  });
+
+  app.put("/v1/notifications/device", { bodyLimit: 8192 }, async (request, reply) => {
+    const device = authenticateConsented(request, database);
+    const token = requiredText(objectBody(request.body).token, "token", 20, 4096);
+    if (!/^[a-zA-Z0-9_:.-]+$/.test(token)) {
+      throw new AppError(400, "INVALID_PUSH_TOKEN", "올바른 알림 기기 정보가 필요합니다.");
+    }
+    if (services.push) database.results.register(device.id, sessionHash(request), token, secrets);
+    return reply.status(204).send();
+  });
+
+  app.delete("/v1/notifications/device", async (request, reply) => {
+    const device = authenticate(request, database);
+    database.results.removeRegistration(device.id, sessionHash(request));
     return reply.status(204).send();
   });
 
@@ -879,6 +908,14 @@ export async function buildApp(
     }
   }
 
+  app.get<{ Params: { id: string } }>("/v1/submissions/:id/official-result", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const device = authenticateConsented(request, database);
+    const item = database.getSubmission(request.params.id, device.id);
+    if (!item) throw new AppError(404, "SUBMISSION_NOT_FOUND", "제출 건을 찾을 수 없습니다");
+    return database.results.official(item, secrets);
+  });
+
   app.get<{ Params: { id: string } }>("/v1/submissions/:id", async (request) => {
     const device = authenticateConsented(request, database);
     const submission = database.getSubmission(request.params.id, device.id);
@@ -896,11 +933,16 @@ export async function buildApp(
   app.addHook("onClose", async () => {
     clearInterval(privacyHousekeepingTimer);
     await worker.stop();
+    await delivery.stop();
     agent.close();
     database.close();
   });
 
-  if (workerEnabled) worker.start();
+  if (workerEnabled) {
+    app.log.info({ firebase: Boolean(services.push), telegram: Boolean(services.telegram) }, "처리 결과 알림 설정");
+    worker.start();
+    delivery.start();
+  }
   return app;
 }
 
@@ -1041,6 +1083,7 @@ async function runPrivacyHousekeeping(
   try {
     await purgeStoredInputs(database, dataDir, 7, app);
     database.purgeExpiredResultLinks();
+    database.results.purgeExpiredDevices();
     database.purgeExpiredSubmissionHistory(90);
     database.purgeExpiredInquiries(90);
   } catch (error) {
@@ -1083,10 +1126,17 @@ function submissionDto(submission: SubmissionRecord): Record<string, unknown> {
     state: submission.state,
     attempts: submission.attempts,
     errorCode: submission.errorCode,
-    errorMessage: submission.errorMessage,
-    outputs: submission.outputs,
-    validation: submission.validation,
-    transmission: transmissionDto(submission.transmission),
+    // Do not return local paths, raw popup messages, portal credentials or links to the history UI.
+    validation: {
+      total: submission.validation.total,
+      transferable: submission.validation.transferable,
+      rejected: submission.validation.rejected,
+    },
+    transmission: {
+      total: submission.transmission.total,
+      succeeded: submission.transmission.succeeded,
+      failed: submission.transmission.failed,
+    },
     createdAt: submission.createdAt,
     updatedAt: submission.updatedAt,
   };
@@ -1122,14 +1172,6 @@ function normalizeItrRelativePath(value: string): string {
     throw new AppError(400, "ITR_FILE_NAME_TOO_LONG", "TXT 파일명이 너무 깁니다");
   }
   return parts.join("/");
-}
-
-function transmissionDto(transmission: Record<string, unknown>): Record<string, unknown> {
-  const { result_url: resultUrl, ...rest } = transmission;
-  return {
-    ...rest,
-    resultUrl: typeof resultUrl === "string" ? resultUrl : "",
-  };
 }
 
 function accountDeviceType(value: unknown): DeviceType {

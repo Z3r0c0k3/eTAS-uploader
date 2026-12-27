@@ -28,3 +28,32 @@ export interface FileCandidate {
   valid: boolean;
   message: string;
 }
+
+export type SubmissionState =
+  | "RECEIVED" | "RETRY_WAIT" | "FORWARDING" | "QUEUED" | "CONVERTING"
+  | "VALIDATING" | "READY_TO_TRANSMIT" | "TRANSMITTING" | "SUCCESS" | "FAILED" | "STALLED";
+
+export interface Receipt {
+  id: string;
+  state: SubmissionState;
+}
+
+export interface Submission extends Receipt {
+  mode: SubmitMode;
+  deviceType: Account["deviceType"];
+  accountAlias: string;
+  originalFileName: string;
+  size: number;
+  fileCount: number;
+  validation?: { total?: number; transferable?: number; rejected?: number };
+  transmission?: { total?: number; succeeded?: number; failed?: number };
+  errorCode?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OfficialResult {
+  status: "available" | "pending" | "unavailable" | "expired";
+  rows: Array<Array<{ label: string; value: string }>>;
+  fetchedAt?: string;
+}

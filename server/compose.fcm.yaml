@@ -1,0 +1,6 @@
+services:
+  server:
+    environment:
+      GOOGLE_APPLICATION_CREDENTIALS: /run/secrets/etas-firebase.json
+    volumes:
+      - ${ETAS_FCM_CREDENTIALS_FILE:?Set the Firebase service account key path}:/run/secrets/etas-firebase.json:ro
