@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { registerPlugin, type PluginListenerHandle } from "@capacitor/core";
-import { ApiError, registerNotificationToken, revokeNotificationToken, validSubmissionId } from "./api";
+import { ApiError, getPrivacyStatus, registerNotificationToken, revokeNotificationToken, validSubmissionId } from "./api";
 import { isAndroid } from "./native-itr-folder";
 import type { AppSettings } from "./types";
 
@@ -49,7 +49,7 @@ export function useResultNotifications(
     });
   }, []);
 
-  const configure = useCallback(async (prompt = false) => {
+  const configure = useCallback(async (prompt = false, resumed = false) => {
     const session = current.current;
     if (!session || asking.current) return;
     request.current?.abort();
@@ -75,6 +75,13 @@ export function useResultNotifications(
       }, 15_000);
       if (!enabled) await revokeNotificationToken(session, signal);
       else if (result.token) await registerNotificationToken(session, result.token, signal);
+      else if (resumed) {
+        // Without an FCM token neither registration request checks the restored session.
+        const privacy = await getPrivacyStatus(session.serverUrl, session.token, signal);
+        if (!signal.aborted && !privacy.current) {
+          throw new ApiError(428, "PRIVACY_CONSENT_REQUIRED", "변경된 개인정보 처리 안내를 확인해주세요.");
+        }
+      }
       if (signal.aborted) return;
       setStatus(enabled ? "enabled" : "disabled");
       if (enabled) for (const id of pending.current) watch(id);
@@ -107,7 +114,9 @@ export function useResultNotifications(
       }
     };
     const sync = () => { if (current.current === session) void configure(); };
-    const onVisible = () => { if (!document.hidden) sync(); };
+    const onVisible = () => {
+      if (!document.hidden && current.current === session) void configure(false, true);
+    };
     document.addEventListener("visibilitychange", onVisible);
     const taps = native.addListener("resultTapped", () => void consume());
     const changes = native.addListener("tokenChanged", sync);

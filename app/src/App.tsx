@@ -33,7 +33,9 @@ export default function App() {
   const [progress, setProgress] = useState("");
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
+  const activeImport = useRef<AbortController | null>(null);
   const pendingUsb = useRef(false);
+  const justConnected = useRef(false);
   const [usbSignal, setUsbSignal] = useState(0);
   const update = useAppUpdate();
   const activeAccount = accounts.find(item => item.id === settings?.defaultAccountId) ?? accounts[0];
@@ -45,6 +47,11 @@ export default function App() {
 
   const clearSession = useCallback(async (reason = "", revoke?: Promise<void>) => {
     sessionToken.current = null;
+    if (activeImport.current) {
+      activeImport.current.abort();
+      activeImport.current = null;
+      busy.current = false;
+    }
     pendingUsb.current = false;
     setBooting(true);
     setSettings(null);
@@ -80,7 +87,10 @@ export default function App() {
         await clearSession(caught.status === 401 ? "로그인이 만료됐어요. 다시 로그인해주세요." : messageOf(caught));
         return;
       }
-      if (caught.code === "PRIVACY_CONSENT_REQUIRED") setPrivacyCurrent(false);
+      if (caught.code === "PRIVACY_CONSENT_REQUIRED") {
+        activeImport.current?.abort();
+        setPrivacyCurrent(false);
+      }
     }
     setNotice("");
     setError(messageOf(caught));
@@ -121,6 +131,7 @@ export default function App() {
         if (sessionToken.current !== current.token) return;
         setSettings(updated);
       }
+      justConnected.current = next.length > 0;
       setAccounts(next);
       setPrivacyCurrent(true);
       if (signedIn && !defaultAccountId) {
@@ -169,19 +180,31 @@ export default function App() {
 
   // A cold-start USB intent stays on the native side until consent and the account are ready.
   // A second attach while importing is drained only after the current session has been released.
-  const runImport = useCallback(async (source: "usb" | "folder" | File[]) => {
+  const runImport = useCallback(async (source: "usb" | "folder" | File[], freshlyConnected = false) => {
     if (!settings || sessionToken.current !== settings.token || !activeAccount || !privacyCurrent) return;
     if (busy.current) {
       if (source === "usb") pendingUsb.current = true;
       return;
     }
     busy.current = true;
+    const controller = new AbortController();
+    activeImport.current = controller;
+    const { signal } = controller;
     let records: FileCandidate[] = [];
     const accepted = new Set<string>();
     try {
       setLastUpload(null);
       setProgress(source === "usb" ? "USB 저장장치를 확인하고 있어요" : "운행기록을 읽고 있어요");
       if (source === "usb") {
+        // A session can expire while the app stays open. Keep the attach pending until consent is current.
+        if (!freshlyConnected) {
+          const privacy = await getPrivacyStatus(settings.serverUrl, settings.token, signal);
+          if (signal.aborted || sessionToken.current !== settings.token) return;
+          if (!privacy.current) {
+            setPrivacyCurrent(false);
+            return;
+          }
+        }
         const selection = await ItrFolderPicker.consumeUsb({
           // The server keeps the account ID when the user changes sign-in details.
           accountId: activeAccount.id + ":" + activeAccount.updatedAt, deviceType: activeAccount.deviceType,
@@ -195,36 +218,45 @@ export default function App() {
       } else {
         records = candidatesFrom(source, activeAccount.deviceType);
       }
+      // A picker or cached folder read may complete after another request has revoked this login.
+      if (signal.aborted || sessionToken.current !== settings.token) return;
       setTab("submit");
       setNotice("");
       setError("");
       await uploadRecords(settings, activeAccount, records, setProgress, receipt => {
-        if (sessionToken.current !== settings.token) return;
+        if (signal.aborted || sessionToken.current !== settings.token) return;
         accepted.add(receipt.id);
         if (settings.transmitEnabled) notifications.watch(receipt.id);
-      });
-      if (sessionToken.current !== settings.token) return;
+      }, signal);
+      if (signal.aborted || sessionToken.current !== settings.token) return;
       setNotice(settings.transmitEnabled
         ? "운행기록이 업로드 되었어요."
         : "검사 요청을 접수했어요. 공단 전송은 꺼져 있어요.");
     } catch (caught) {
+      if (signal.aborted) return;
       if (sessionToken.current === settings.token) setTab("submit");
       await handleSessionError(settings, caught);
     } finally {
       if (accepted.size && sessionToken.current === settings.token) setLastUpload({ ids: [...accepted], transmit: settings.transmitEnabled });
       await releaseNativeCandidateSessions(records);
-      finishOperation();
-      setProgress("");
+      if (activeImport.current === controller) {
+        activeImport.current = null;
+        finishOperation();
+        setProgress("");
+      }
     }
   }, [settings, activeAccount, privacyCurrent, finishOperation, handleSessionError, notifications.watch]);
 
   useEffect(() => {
     if (!isAndroid || booting || !settings || !privacyCurrent || !activeAccount) return;
     let disposed = false;
-    const consume = () => { if (!disposed) void runImport("usb"); };
-    const listener = ItrFolderPicker.addListener("usbAttached", consume);
+    const freshlyConnected = justConnected.current;
+    justConnected.current = false;
+    const listener = ItrFolderPicker.addListener("usbAttached", () => { if (!disposed) void runImport("usb"); });
     void listener.then(async () => {
-      if (!disposed && (await ItrFolderPicker.pendingUsb()).pending) consume();
+      if (disposed) return;
+      const { pending } = await ItrFolderPicker.pendingUsb();
+      if (!disposed && pending) void runImport("usb", freshlyConnected);
     }).catch(caught => { if (!disposed) setError(messageOf(caught)); });
     return () => {
       disposed = true;

@@ -8,11 +8,17 @@ async function digest(bytes: ArrayBuffer): Promise<string> {
   return Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
 }
 
-async function retry<T>(action: () => Promise<T>) {
+function checkCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException("Upload cancelled", "AbortError");
+}
+
+async function retry<T>(action: () => Promise<T>, signal?: AbortSignal) {
   for (let attempt = 0; ; attempt++) {
+    checkCancelled(signal);
     try {
       return await action();
     } catch (error) {
+      checkCancelled(signal);
       if (attempt >= 2 || !(error instanceof ApiError) || (error.status > 0 && error.status < 500)) throw error;
       await new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt));
     }
@@ -20,7 +26,7 @@ async function retry<T>(action: () => Promise<T>) {
 }
 
 // The digest is independent of USB traversal order, compression library, timestamps and subdirectories.
-export async function packageRecords(files: FileCandidate[], deviceType: "ITR_100L" | "GNC_2000") {
+export async function packageRecords(files: FileCandidate[], deviceType: "ITR_100L" | "GNC_2000", signal?: AbortSignal) {
   const suffix = deviceType === "ITR_100L" ? ".txt" : ".d20";
   const archiveName = deviceType === "ITR_100L" ? "DATA.zip" : "GNC.zip";
   if (!files.length || files.length > 2000 || files.reduce((sum, file) => sum + file.size, 0) > 512 * 1024 ** 2) {
@@ -37,6 +43,7 @@ export async function packageRecords(files: FileCandidate[], deviceType: "ITR_10
   const ids: string[] = [];
   const ordered = [...files].sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
   for (const item of ordered) {
+    checkCancelled(signal);
     const name = item.name.normalize("NFC");
     if (!item.valid || !name.toLowerCase().endsWith(suffix) || name.startsWith(".")
         || /[<>:"/\\|?*\x00-\x1f]/.test(name)) {
@@ -62,7 +69,9 @@ export async function packageRecords(files: FileCandidate[], deviceType: "ITR_10
   const identity = JSON.stringify([...unique].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0));
   const key = await digest(new TextEncoder().encode(identity).buffer);
   if (native) {
+    checkCancelled(signal);
     const packed = await ItrFolderPicker.createZip({ sessionId: sessionId!, fileIds: ids, deviceType });
+    checkCancelled(signal);
     if (packed.fileCount !== unique.size) throw new Error("압축한 파일 개수가 일치하지 않습니다.");
     return { file: await stagedFile(packed.uri, archiveName, packed.size), key };
   }
@@ -76,6 +85,7 @@ export async function uploadRecords(
   records: FileCandidate[],
   report: (message: string) => void,
   onReceipt?: (receipt: Receipt) => void,
+  signal?: AbortSignal,
 ) {
   if (!records.length) throw new Error("운행기록을 찾지 못했어요. USB 폴더와 장치 설정을 확인해주세요.");
   const invalid = records.find(record => !record.valid);
@@ -86,8 +96,9 @@ export async function uploadRecords(
   const send = async (file: File, key: string) => {
     const receipt = await retry(() => submitRecords(
       settings.serverUrl, settings.token, account.id, settings.transmitEnabled ? "TRANSMIT" : "VALIDATE_ONLY",
-      file, key, route, account.updatedAt,
-    ));
+      file, key, route, account.updatedAt, signal,
+    ), signal);
+    checkCancelled(signal);
     // Each accepted file has its own result, even when a later file fails.
     onReceipt?.(receipt);
     if (receipt.state === "FAILED" || receipt.state === "STALLED") {
@@ -96,12 +107,14 @@ export async function uploadRecords(
   };
   if (archive) {
     report("운행기록 " + records.length + "개를 모아 압축하고 있어요");
-    const { file, key } = await packageRecords(records, deviceType);
+    const { file, key } = await packageRecords(records, deviceType, signal);
+    checkCancelled(signal);
     report("압축 파일을 보내고 있어요");
     await send(file, key);
     return;
   }
   for (const [index, record] of records.entries()) {
+    checkCancelled(signal);
     report("운행기록을 보내고 있어요 (" + (index + 1) + "/" + records.length + ")");
     const file = await materializeCandidate(record);
     const hash = record.native?.sha256 ?? await digest(await file.arrayBuffer());

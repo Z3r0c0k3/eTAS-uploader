@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.BooleanSupplier;
 
 /** A USB attach permission and a Storage Access Framework folder grant are independent. */
 final class UsbFolderAccess {
@@ -127,9 +128,10 @@ final class UsbFolderAccess {
 
     // Android does not expose a UsbDevice -> StorageVolume mapping. Only reuse a user-paired
     // external tree when both the USB hardware and the mounted filesystem UUID match.
-    Uri awaitFolder(String name, String account, String type) throws IOException, InterruptedException {
+    Uri awaitFolder(String name, String account, String type, BooleanSupplier current) throws IOException, InterruptedException {
         long start = SystemClock.elapsedRealtime();
         do {
+            if (!current.getAsBoolean()) return null;
             Map<String, UsbDevice> devices = usb.getDeviceList();
             UsbDevice device = requireDevice(name, devices);
             // The new drive may still be mounting. An already mounted drive can have the same

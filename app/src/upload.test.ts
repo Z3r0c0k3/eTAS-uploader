@@ -82,6 +82,22 @@ describe("자동 제출", () => {
     expect(keys[1]).toBe(keys[2]);
   });
 
+  it("세션 만료로 요청을 중단하면 재시도하거나 다음 파일을 보내지 않는다", async () => {
+    const controller = new AbortController();
+    const request = vi.fn(async (_url: string, init: RequestInit) => {
+      controller.abort();
+      throw init.signal?.reason;
+    });
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom(["a", "b"].map(name => record(name + ".dtr", name.repeat(72))), "ECO_DTG_1000");
+    const accepted = vi.fn();
+    await expect(uploadRecords(settings, { ...account, deviceType: "ECO_DTG_1000" }, records, vi.fn(), accepted,
+      controller.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0][1].signal).toBe(controller.signal);
+    expect(accepted).not.toHaveBeenCalled();
+  });
+
   it("전송 설정과 동일 접수 키를 재시도에서도 유지한다", async () => {
     const request = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(
       Response.json({ id: "record", state: "RECEIVED" }, { status: 202 }),

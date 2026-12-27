@@ -43,6 +43,8 @@ public class ItrFolderPickerPlugin extends Plugin {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Map<String, Map<String, RecordZip.Source>> staged = new HashMap<>();
     private UsbFolderAccess usb;
+    // A DocumentsUI result can arrive after logout or even be restored into a new activity.
+    private volatile String folderSession = UUID.randomUUID().toString();
 
     @Override
     public void load() {
@@ -63,6 +65,7 @@ public class ItrFolderPickerPlugin extends Plugin {
 
     @PluginMethod
     public void consumeUsb(PluginCall call) {
+        call.getData().put("folderSession", folderSession);
         String name = usb.consume();
         if (name == null) {
             call.resolve(new JSObject().put("attached", false));
@@ -77,14 +80,19 @@ public class ItrFolderPickerPlugin extends Plugin {
         call.getData().put("usbName", name);
         executor.execute(() -> {
             try {
-                Uri tree = usb.awaitFolder(name, account, type);
+                Uri tree = usb.awaitFolder(name, account, type, () -> current(call));
+                if (!current(call)) {
+                    cancelSelection(call);
+                    return;
+                }
                 if (tree != null) {
-                    call.resolve(stageFolder(tree, type).put("attached", true));
+                    importFolder(call, tree, false);
                 } else {
                     Intent intent = usb.picker();
                     getActivity().runOnUiThread(() -> {
                         try {
-                            startActivityForResult(call, intent, "folderSelected");
+                            if (current(call)) startActivityForResult(call, intent, "folderSelected");
+                            else cancelSelection(call);
                         } catch (RuntimeException error) {
                             call.reject("USB 폴더 선택기를 열 수 없습니다", "USB_PICKER_FAILED", error);
                         }
@@ -98,6 +106,8 @@ public class ItrFolderPickerPlugin extends Plugin {
 
     @PluginMethod
     public void resetUsbFolders(PluginCall call) {
+        // Invalidate outstanding reads immediately. Cleanup runs after any staging already in progress.
+        folderSession = UUID.randomUUID().toString();
         executor.execute(() -> {
             try {
                 usb.reset();
@@ -121,21 +131,28 @@ public class ItrFolderPickerPlugin extends Plugin {
 
     @PluginMethod
     public void selectFolder(PluginCall call) {
+        call.getData().put("folderSession", folderSession);
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         intent.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         startActivityForResult(call, intent, "folderSelected");
     }
 
+    private boolean current(PluginCall call) {
+        return folderSession.equals(call.getString("folderSession"));
+    }
+
+    private void cancelSelection(PluginCall call) {
+        JSObject cancelled = new JSObject().put("cancelled", true);
+        if ("consumeUsb".equals(call.getMethodName())) cancelled.put("attached", true);
+        call.resolve(cancelled);
+    }
+
     @ActivityCallback
-    private void folderSelected(PluginCall call, ActivityResult activityResult) {
+    void folderSelected(PluginCall call, ActivityResult activityResult) {
         if (call == null) return;
-        boolean automatic = "consumeUsb".equals(call.getMethodName());
-        if (activityResult.getResultCode() != Activity.RESULT_OK) {
-            JSObject cancelled = new JSObject();
-            cancelled.put("cancelled", true);
-            if (automatic) cancelled.put("attached", true);
-            call.resolve(cancelled);
+        if (!current(call) || activityResult.getResultCode() != Activity.RESULT_OK) {
+            cancelSelection(call);
             return;
         }
         Intent data = activityResult.getData();
@@ -145,21 +162,30 @@ public class ItrFolderPickerPlugin extends Plugin {
             return;
         }
 
-        executor.execute(() -> {
-            try {
-                if (automatic) {
-                    String type = call.getString("deviceType");
-                    String key = usb.pairingKey(call.getString("usbName"), call.getString("accountId"), type, treeUri);
-                    JSObject selection = stageFolder(treeUri, type);
-                    usb.remember(key, treeUri);
-                    call.resolve(selection.put("attached", true));
-                } else {
-                    call.resolve(stageFolder(treeUri, null));
-                }
-            } catch (Exception error) {
-                call.reject(error.getMessage(), automatic ? "USB_IMPORT_FAILED" : "ITR_FOLDER_IMPORT_FAILED", error);
+        executor.execute(() -> importFolder(call, treeUri, true));
+    }
+
+    private void importFolder(PluginCall call, Uri tree, boolean fromPicker) {
+        if (!current(call)) {
+            cancelSelection(call);
+            return;
+        }
+        boolean automatic = "consumeUsb".equals(call.getMethodName());
+        try {
+            String type = automatic ? call.getString("deviceType") : null;
+            String key = automatic && fromPicker
+                ? usb.pairingKey(call.getString("usbName"), call.getString("accountId"), type, tree) : null;
+            JSObject selection = stageFolder(tree, type);
+            if (!current(call)) {
+                cancelSelection(call);
+                return;
             }
-        });
+            if (key != null) usb.remember(key, tree);
+            if (automatic) selection.put("attached", true);
+            call.resolve(selection);
+        } catch (Exception error) {
+            call.reject(error.getMessage(), automatic ? "USB_IMPORT_FAILED" : "ITR_FOLDER_IMPORT_FAILED", error);
+        }
     }
 
     @PluginMethod

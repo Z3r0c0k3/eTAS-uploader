@@ -93,9 +93,10 @@ export async function getPrivacyConfig(serverUrl: string): Promise<PrivacyConfig
 export async function getPrivacyStatus(
   serverUrl: string,
   token: string,
+  signal?: AbortSignal,
 ): Promise<PrivacyStatus> {
   return jsonRequest(`${normalizeServerUrl(serverUrl)}/v1/privacy/status`, {
-    headers: authorization(token),
+    headers: authorization(token), signal,
   });
 }
 
@@ -174,6 +175,7 @@ export async function submitRecords(
   idempotencyKey: string,
   route: "itr-archives" | "gnc-archives" | "submissions" = "submissions",
   accountUpdatedAt?: string,
+  signal?: AbortSignal,
 ): Promise<Receipt> {
   const form = new FormData();
   form.append("accountId", accountId);
@@ -183,6 +185,7 @@ export async function submitRecords(
   form.append("file", file, file.name);
   const receipt = await jsonRequest<Receipt>(`${serverUrl}/v1/${route}`, {
     method: "POST",
+    signal,
     headers: authorization(token),
     body: form,
   });

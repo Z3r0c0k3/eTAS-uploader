@@ -7,6 +7,7 @@ import { ApiError } from "./api";
 
 const mock = vi.hoisted(() => ({
   pendingUsb: vi.fn(), consumeUsb: vi.fn(), releaseSession: vi.fn(), upload: vi.fn(), privacy: vi.fn(), accounts: vi.fn(),
+  selectFolder: vi.fn(),
   login: vi.fn(), logout: vi.fn(), load: vi.fn(), save: vi.fn(), clear: vi.fn(), erase: vi.fn(), resetUsb: vi.fn(),
   privacyConfig: vi.fn(), consent: vi.fn(), updateAccount: vi.fn(),
   update: { check: vi.fn(), download: vi.fn(), requestPermission: vi.fn(), install: vi.fn() },
@@ -23,6 +24,7 @@ vi.mock("@capacitor/core", () => ({
 }));
 vi.mock("./native-itr-folder", () => ({
   isAndroid: true, usesNativeItrFolderPicker: () => true,
+  selectNativeItrFolder: mock.selectFolder,
   releaseNativeCandidateSessions: mock.releaseSession,
   ItrFolderPicker: {
     pendingUsb: mock.pendingUsb,
@@ -96,6 +98,7 @@ it("콜드 스타트에서는 동의와 계정을 확인한 후 한 번만 자�
   mock.pendingUsb.mockResolvedValueOnce({ pending: true });
   mock.consumeUsb.mockResolvedValueOnce(attached);
   await mount();
+  expect(mock.privacy).toHaveBeenCalledTimes(1);
   expect(mock.consumeUsb).toHaveBeenCalledWith({ accountId: "car:revision", deviceType: "ITR_100L" });
   expect(mock.upload.mock.calls[0][1].id).toBe("car");
   expect(mock.upload).toHaveBeenCalledTimes(1);
@@ -115,6 +118,64 @@ it("실행 중 USB를 꽂으면 보내고 오류가 나도 임시 세션을 정�
   expect(mock.releaseSession).toHaveBeenLastCalledWith([expect.objectContaining({ name: "trip.TXT" })]);
   expect(document.body.textContent).toContain("압축 실패");
   expect(document.body.textContent).not.toContain("운행기록이 업로드 되었어요.");
+});
+
+it("실행 중 연결한 USB는 세션이 만료되었으면 폴더를 읽기 전에 중단한다", async () => {
+  await mount();
+  mock.privacy.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { mock.attached!(); });
+  expect(mock.consumeUsb).not.toHaveBeenCalled();
+  expect(mock.upload).not.toHaveBeenCalled();
+  expect(mock.resetUsb).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("다시 로그인");
+});
+
+it("실행 중 동의가 만료된 경우 USB 연결을 보류하고 재동의한 뒤 한 번만 읽는다", async () => {
+  await mount();
+  mock.privacy.mockResolvedValueOnce({ current: false });
+  await act(async () => { mock.attached!(); });
+  expect(mock.consumeUsb).not.toHaveBeenCalled();
+  expect(mock.resetUsb).not.toHaveBeenCalled();
+  mock.pendingUsb.mockResolvedValueOnce({ pending: true });
+  mock.consumeUsb.mockResolvedValueOnce(attached);
+  await acceptTerms();
+  await click("동의하고 계속");
+  expect(mock.consumeUsb).toHaveBeenCalledTimes(1);
+  expect(mock.upload).toHaveBeenCalledTimes(1);
+});
+
+it.each(["usb", "folder"])("로그인 만료 후 도착한 %s 선택은 임시 파일만 해제한다", async source => {
+  let finish!: (selection: typeof attached) => void;
+  const picker = source === "usb" ? mock.consumeUsb : mock.selectFolder;
+  picker.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+  await mount();
+  if (source === "usb") await act(async () => { mock.attached!(); });
+  else await click("DATA 폴더 직접 선택");
+  expect(picker).toHaveBeenCalledTimes(1);
+  mock.registerToken.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { mock.tokenChanged!(); });
+  expect(mock.resetUsb).toHaveBeenCalledTimes(1);
+  await signIn();
+  await act(async () => finish(attached));
+  expect(mock.upload).not.toHaveBeenCalled();
+  expect(mock.releaseSession).toHaveBeenCalledWith([expect.objectContaining({ name: "trip.TXT" })]);
+  expect(document.body.textContent).toContain("검사 전용");
+});
+
+it("다른 요청에서 세션 만료를 확인하면 전송 중인 요청도 중단한다", async () => {
+  mock.consumeUsb.mockResolvedValueOnce(attached);
+  let finish!: () => void;
+  mock.upload.mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+  await mount();
+  await act(async () => { mock.attached!(); });
+  const signal: AbortSignal = mock.upload.mock.calls[0][5];
+  expect(signal.aborted).toBe(false);
+  mock.registerToken.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { mock.tokenChanged!(); });
+  expect(signal.aborted).toBe(true);
+  await act(async () => finish());
+  expect(mock.releaseSession).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("다시 로그인");
 });
 
 it("취소하거나 권한을 받지 못하면 전송하지 않는다", async () => {
@@ -414,6 +475,17 @@ it("전송 접수 건별로 등록하며 뒤 파일이 실패해도 앞선 파�
   mock.notifications.configure.mockResolvedValueOnce({ enabled: true, token: "new" });
   await act(async () => mock.tokenChanged!());
   expect(mock.registerToken).toHaveBeenLastCalledWith(expect.anything(), "new", expect.anything());
+});
+
+it("FCM 토큰이 없어도 앱 복귀 시 만료된 로그인과 USB 권한을 정리한다", async () => {
+  mock.notifications.configure.mockResolvedValue({ enabled: true });
+  await mount();
+  mock.privacy.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { document.dispatchEvent(new Event("visibilitychange")); });
+  expect(mock.clear).toHaveBeenCalledTimes(1);
+  expect(mock.resetUsb).toHaveBeenCalledTimes(1);
+  expect(mock.notifications.reset).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain("다시 로그인");
 });
 
 it("이미 전송을 켜 둔 사용자는 업데이트 후 한 번만 알림 권한을 요청한다", async () => {
