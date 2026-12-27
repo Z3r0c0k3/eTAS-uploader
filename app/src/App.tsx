@@ -295,7 +295,6 @@ export default function App() {
     );
   }
 
-  const contact = () => void openPublicPage(settings.serverUrl, "/contact?source=app").catch(caught => setError(messageOf(caught)));
   const inputLabel = isItr ? "DATA 폴더" : isGnc ? "D20 파일" : "DTR 파일";
   const modeLabel = settings.transmitEnabled ? "공단 전송" : "검사 전용";
   return (
@@ -367,7 +366,7 @@ export default function App() {
         ) : tab === "history" ? (
           <HistoryScreen
             settings={settings} selectedId={selectedId} onSelect={openHistory} onSessionError={handleSessionError}
-            onContact={contact} onSubmit={() => setTab("submit")} onSettings={() => setTab("settings")}
+            onSubmit={() => setTab("submit")} onSettings={() => setTab("settings")}
           />
         ) : (
           <SettingsScreen notifications={notifications}
@@ -389,7 +388,6 @@ export default function App() {
         <NavButton active={tab === "submit"} icon="submit" label="제출" onClick={() => setTab("submit")} />
         <NavButton active={tab === "history"} icon="history" label="업로드 내역" onClick={() => openHistory(null)} />
         <NavButton active={tab === "settings"} icon="settings" label="설정" onClick={() => setTab("settings")} />
-        <NavButton active={false} icon="support" label="문의" onClick={contact} />
       </nav>}
     </div>
   );
@@ -435,7 +433,7 @@ function LoginScreen({ onComplete, reason, children }: {
     try {
       const normalized = normalizeServerUrl(serverUrl);
       const privacy = await getPrivacyConfig(normalized);
-      if (!privacy.legalReady) throw new Error("서버의 개인정보 보호 설정이 완료되지 않았어요. 관리자에게 문의해주세요.");
+      if (!privacy.legalReady) throw new Error("서버의 개인정보 보호 설정이 완료되지 않았어요. 설정이 끝나면 다시 로그인해주세요.");
       const result = await login({
         serverUrl: normalized, username, password,
         privacyVersion: privacy.privacyVersion,
@@ -512,7 +510,6 @@ function LoginScreen({ onComplete, reason, children }: {
           <p className="privacy-copy">관리자가 안내한 주소가 있을 때만 변경해주세요.</p>
         </details>
       </form>
-      <button type="button" className="text-button login-help" onClick={() => open("/contact?source=app")}>계정 문의하기 ↗</button>
     </main>
   );
 }
@@ -735,7 +732,6 @@ const navIcons = {
   submit: <path d="M12 15V3m-5 5 5-5 5 5M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" />,
   history: <path d="M3 11a9 9 0 1 1 2 7m-2-7 4-1m-4 1V6m9 1v5l3 2" />,
   settings: <path d="M3 7h9m6 0h3M3 17h3m6 0h9M18 7a3 3 0 1 1-6 0 3 3 0 1 1 6 0ZM12 17a3 3 0 1 1-6 0 3 3 0 1 1 6 0Z" />,
-  support: <path d="M5 17a3 3 0 0 1-2-3V7a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3h-7l-6 4ZM8 9h8m-8 4h5" />,
 };
 
 function NavButton({ active, icon, label, onClick }: { active: boolean; icon: keyof typeof navIcons; label: string; onClick: () => void }) {
@@ -753,9 +749,9 @@ function messageOf(error: unknown): string {
     switch (error.code) {
       case "INVALID_CREDENTIALS": return "아이디 또는 비밀번호가 맞지 않아요. 관리자에게 받은 정보를 확인해주세요.";
       case "LOGIN_RATE_LIMITED": return "로그인 시도가 너무 많아요. 잠시 후 다시 시도해주세요.";
-      case "DEVICE_DISABLED": return "계정 사용이 중지됐어요. 관리자에게 문의해주세요.";
+      case "DEVICE_DISABLED": return "계정 사용이 중지됐어요. 관리자가 계정을 다시 활성화하면 로그인할 수 있어요.";
       case "PRIVACY_CONSENT_REQUIRED": return "최신 개인정보 안내를 확인하고 다시 동의해주세요.";
-      case "LEGAL_PROFILE_REQUIRED": return "서버의 개인정보 보호 설정이 완료되지 않았어요. 관리자에게 문의해주세요.";
+      case "LEGAL_PROFILE_REQUIRED": return "서버의 개인정보 보호 설정이 완료되지 않았어요. 설정이 끝나면 다시 로그인해주세요.";
     }
   }
   return error instanceof Error ? error.message : "알 수 없는 문제가 발생했습니다";

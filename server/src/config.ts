@@ -26,7 +26,6 @@ export interface ServerConfig {
 
 export interface TelegramConfig {
   botToken?: string;
-  chatId?: string;
   resultChatId?: string;
 }
 
@@ -97,7 +96,6 @@ export function loadConfig(
     ),
     telegram: {
       botToken: telegramBotToken,
-      chatId: telegramChatId,
       resultChatId: resultChatId ?? (telegramChatId && /^[1-9][0-9]{0,19}$/.test(telegramChatId) ? telegramChatId : undefined),
     },
     fcmProjectId,

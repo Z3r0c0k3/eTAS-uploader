@@ -98,9 +98,8 @@ input:focus, select:focus { outline: 3px solid #cde3d9; border-color: var(--gree
 .notice p { flex: 1; margin: 1px 0; line-height: 1.5; }
 .notice button { border: 0; color: inherit; background: transparent; font-size: 1.4rem; }
 
-.bottom-nav { position: fixed; z-index: 10; bottom: 0; left: 50%; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); width: min(100%, 620px); padding: 9px 10px calc(8px + env(safe-area-inset-bottom)); transform: translateX(-50%); border-top: 1px solid rgba(210,207,199,.8); background: rgba(255,253,249,.94); backdrop-filter: blur(16px); }
+.bottom-nav { position: fixed; z-index: 10; bottom: 0; left: 50%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: min(100%, 620px); padding: 9px 10px calc(8px + env(safe-area-inset-bottom)); transform: translateX(-50%); border-top: 1px solid rgba(210,207,199,.8); background: rgba(255,253,249,.94); backdrop-filter: blur(16px); }
 .bottom-nav button { display: flex; flex-direction: column; align-items: center; gap: 3px; min-height: 56px; border: 0; border-radius: 14px; color: #7a837e; background: transparent; font-size: .78rem; font-weight: 750; }
-.bottom-nav button span { font-size: 1.35rem; line-height: 1.2; }
 .bottom-nav button.active { color: var(--green); background: var(--green-soft); }
 
 .setup-page { width: min(100%, 520px); min-height: 100vh; margin: 0 auto; padding: calc(44px + env(safe-area-inset-top)) 20px 40px; }
@@ -124,7 +123,6 @@ input:focus, select:focus { outline: 3px solid #cde3d9; border-color: var(--gree
 .login-server summary { color: var(--green); font-weight: 700; font-size: .88rem; cursor: pointer; }
 .login-server summary span { margin-left: 6px; color: var(--muted); font-weight: 400; }
 .login-server label { margin-top: 16px; }
-.login-help { display: block; margin: 8px auto; min-height: 48px; font-size: .94rem; }
 .consent-row { display: flex !important; align-items: flex-start; gap: 11px !important; color: var(--muted) !important; font-size: .9rem; font-weight: 600 !important; line-height: 1.5; }
 .consent-row input { flex: 0 0 auto; width: 22px; min-height: 22px; margin-top: 1px; accent-color: var(--green); }
 .consent-row button, .privacy-links button { border: 0; padding: 0; color: var(--green-dark); background: transparent; font: inherit; font-weight: 850; text-decoration: underline; text-underline-offset: 3px; }

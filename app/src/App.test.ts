@@ -364,6 +364,8 @@ it("업로드 내역은 빈 상태와 조회 실패에서 새로고침하고 실
   expect(document.body.textContent).toContain("성공 10건 · 실패 1건 · 전송 불가 1건");
   await click("fail.dtr");
   expect(document.body.textContent).toContain("공단 계정을 확인");
+  expect(Array.from(document.querySelectorAll(".result-details button"), button => button.textContent))
+    .toEqual(["설정 확인하기"]);
   expect(document.body.textContent).not.toContain("sensitive details");
   await click("내역 목록");
   await click("test.D20");
@@ -374,6 +376,7 @@ it("업로드 내역은 빈 상태와 조회 실패에서 새로고침하고 실
   await click("DATA.zip");
   expect(mock.result).toHaveBeenCalledWith(expect.anything(), "r1", expect.anything());
   expect(document.querySelectorAll(".official-cards li")).toHaveLength(2);
+  expect(document.querySelectorAll(".result-details button")).toHaveLength(0);
   expect(document.body.textContent).not.toContain("onerror");
   expect(document.querySelector(".official-cards li:first-child dd")?.textContent).toBe("A");
   expect(document.querySelector(".official-cards li:last-child dd")?.textContent).toBe("B");
@@ -476,4 +479,18 @@ it("백그라운드에서는 조회하지 않고 다시 열 때 처리 중인 �
   } finally {
     visibility.mockRestore();
   }
+});
+
+it("로그인과 설정의 법적 안내를 유지하고 주 메뉴를 세 항목으로 표시한다", async () => {
+  mock.load.mockResolvedValue(null);
+  await mount();
+  expect(Array.from(document.querySelectorAll(".login-consents button"), button => button.textContent))
+    .toEqual(["개인정보처리방침", "개인위치정보 처리"]);
+  expect(document.querySelector(".login-page > button")).toBeNull();
+  await signIn();
+  expect(Array.from(document.querySelectorAll(".bottom-nav button"), button => button.textContent))
+    .toEqual(["제출", "업로드 내역", "설정"]);
+  await click("설정");
+  expect(Array.from(document.querySelectorAll(".privacy-links button"), button => button.textContent))
+    .toEqual(["개인정보처리방침 ↗", "개인위치정보 안내 ↗"]);
 });

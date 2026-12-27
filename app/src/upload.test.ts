@@ -66,7 +66,7 @@ describe("자동 제출", () => {
     vi.stubGlobal("fetch", request);
     const records = candidatesFrom([record("trip.D20", "binary")], "GNC_2000");
     await expect(uploadRecords(settings, { ...account, deviceType: "GNC_2000" }, records, vi.fn()))
-      .rejects.toThrow("관리자 확인");
+      .rejects.toThrow("업로드 내역에서 처리 상태");
     expect(request).toHaveBeenCalledTimes(1);
   });
 
@@ -104,6 +104,6 @@ it("DTR 일괄 전송 도중 중단돼도 이미 접수한 항목과 즉시 완�
   const records = candidatesFrom(["a", "b", "c"].map(name => record(name + ".dtr", name.repeat(72))), "ECO_DTG_1000");
   const accepted = vi.fn();
   await expect(uploadRecords({ ...settings, transmitEnabled: true }, { ...account, deviceType: "ECO_DTG_1000" },
-    records, vi.fn(), accepted)).rejects.toThrow("관리자 확인");
+    records, vi.fn(), accepted)).rejects.toThrow("업로드 내역에서 처리 상태");
   expect(accepted.mock.calls.map(([receipt]) => receipt.id)).toEqual(["first", "second", "third"]);
 });

@@ -30,8 +30,8 @@ ETAS_TELEGRAM_BOT_TOKEN=
 ETAS_TELEGRAM_RESULT_CHAT_ID=
 ```
 
-- 이미 문의 알림용 `ETAS_TELEGRAM_CHAT_ID`가 운영자 개인 대화 ID라면 위 두 번째 설정을 생략해도 됩니다. 그룹·채널은 결과 수신자로 자동 사용하지 않습니다.
-- 문의를 별도 대화로 받으려면 `ETAS_TELEGRAM_CHAT_ID`를 그대로 두고 결과 수신자만 지정하세요. 처리 결과만 받으려면 문의용 값은 비워 둡니다.
+- 기존 `ETAS_TELEGRAM_CHAT_ID`가 운영자의 개인 대화 ID라면 그대로 사용합니다. 두 대화 ID가 모두 있으면 `ETAS_TELEGRAM_RESULT_CHAT_ID`를 우선합니다. 그룹·채널에는 보내지 않습니다.
+- 앱과 웹의 문의 접수는 종료했습니다. 이 봇은 처리 결과만 보냅니다.
 - 새 설정을 적용한 뒤 중계 서버를 다시 시작하고 시작 로그의 **처리 결과 알림 설정**에서 `telegram`을 확인하세요. 이 값은 설정 여부를 나타냅니다. 실제 수신 확인에는 검사 전용 제출을 사용하세요.
 - 처리 결과에는 접수 ID, 한국 시각, 장치 종류, 파일 수, 검사·전송 집계, 오류 코드가 포함됩니다. 차량번호, 계정, 원본 파일명과 공단 인증 링크는 포함하지 않습니다. [bot API 안내](https://core.telegram.org/bots/api#sendmessage)를 참고하세요.
 

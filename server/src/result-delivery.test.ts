@@ -7,7 +7,7 @@ import { SecretBox } from "./crypto.js";
 import { AppDatabase } from "./database.js";
 import type { SubmissionRecord, SubmitMode } from "./domain.js";
 import { FirebaseSender, ResultDelivery, RetryLater } from "./result-delivery.js";
-import { TelegramInquiryNotifier } from "./telegram.js";
+import { TelegramResultNotifier } from "./telegram.js";
 
 const encrypted = new SecretBox(Buffer.alloc(32, 3));
 const fixtureToken = "fake-installation-identifier";
@@ -188,7 +188,7 @@ test("텔레그램에는 접수 식별자와 건수·오류 코드만 포함하�
     transmission: { succeeded: 2, failed: 1, raw_status: "private-raw", result_url: "private-link" },
   });
   let message = "";
-  const bot = new TelegramInquiryNotifier("test-bot", "1", async (_, init) => {
+  const bot = new TelegramResultNotifier("test-bot", "1", async (_, init) => {
     message = JSON.parse(String(init?.body)).text;
     return Response.json({ ok: false, parameters: { retry_after: 19 } }, {status: 429});
   });

@@ -28,9 +28,8 @@ Node.js 22+, TypeScript, Fastify, SQLite로 구현한 백엔드다. Android·iOS
 - 변환 파일, 검증 집계, 최종 전송 성공/실패 집계 조회
 - [처리 알림과 공식 결과](../docs/10-result-notifications.md)를 위한 별도 영속 대기열. 단말 푸시와 운영자 Telegram 전송에 실패해도 제출 작업은 재실행하지 않는다.
 - 서버와 Windows 에이전트 상태 확인
-- 모바일·PC 서비스 소개와 문의 페이지
-- 문의 시 전화번호와 문의 내용 수집, 90일 보관, 관리자 확인·삭제와 선택적 Telegram 알림
-- 사용자 계정·문의·허용된 SQLite 테이블을 관리하는 내부망 전용 `/admin`
+- 모바일·PC 서비스 소개와 개인정보 안내 페이지
+- 사용자 계정·허용된 SQLite 테이블을 관리하는 내부망 전용 `/admin`
 - Capacitor 앱과 로컬 웹 개발 주소만 허용하는 CORS 설정
 
 ## 실행
@@ -74,7 +73,7 @@ Google Authenticator, 2FAS, 1Password 같은 인증 앱에는 TOTP 수동 입력
 
 운영자 알림용 Telegram bot을 `@BotFather`에서 만든 뒤 사용자가 bot에 먼저 메시지를 보낸다.
 `getUpdates` 응답의 `message.chat.id`를 확인해 `.env`에 설정한다. 봇 토큰과 수신자 ID 한 개 이상을 함께 설정한다.
-`ETAS_TELEGRAM_CHAT_ID`는 문의를 받는다. 개인 대화 ID인 경우 처리 알림의 기본 수신자로도 사용한다.
+`ETAS_TELEGRAM_CHAT_ID`가 운영자 개인 대화 ID이면 이 대화에 처리 결과를 보낸다.
 `ETAS_TELEGRAM_RESULT_CHAT_ID`는 처리 결과 전용으로 지정하는 운영자의 개인 대화 ID다. 그룹을 결과 수신자로 설정할 수 없다.
 
 ```dotenv
@@ -84,8 +83,7 @@ ETAS_TELEGRAM_RESULT_CHAT_ID=
 ```
 
 Bot API 연결 확인은 Telegram 공식 `getMe` 메서드로 할 수 있다. 토큰이 포함된 명령은 공유 셸 기록이나
-로그에 남기지 않는다. Telegram 전송 실패가 문의 접수 자체를 유실시키지는 않으며, 서버 로그에 문의
-ID와 실패 사실을 남겨 `/admin`에서 직접 확인할 수 있다.
+로그에 남기지 않는다. 전송 실패 시 알림을 별도 대기열에서 다시 시도하며 운행기록을 재제출하지 않는다.
 
 ```bash
 set -a
@@ -244,7 +242,7 @@ ETAS_TRUST_PROXY_CIDRS에 전체 내부망을 넣지 말고 프록시 주소만 
 삭제할 수 있다. 쓰기 요청은 기존 CSRF 검증을 거치며 테이블·열 이름은 서버의 허용 목록과 실제
 스키마로 검증한다.
 
-사용자 계정과 문의는 전용 메뉴로 관리한다. `app_users`는 DB 관리 메뉴에서 조회하거나 편집할 수 없다.
+사용자 계정은 전용 메뉴로 관리한다. `app_users`는 DB 관리 메뉴에서 조회하거나 편집할 수 없다.
 다른 테이블의 행을 직접 변경하기 전에는 Docker 볼륨을 백업한다.
 접근 주소는 https://etas.example.org/admin이며, ETAS_ADMIN_ALLOWED_CIDRS에
 허용된 내부망에서만 응답한다.
@@ -286,8 +284,8 @@ ETAS_TRUST_PROXY_CIDRS에 전체 내부망을 넣지 말고 프록시 주소만 
 - 서버/Windows 원본: 작업 종료 즉시 삭제, 장애 재시도 원본 최대 7일
 - 제출 이력과 Windows 작업 기록·실패 화면: 90일
 - 공단 결과 인증 링크: 7일
-- 서비스 문의는 전화번호와 문의 내용을 서버 DB에 90일 보관한다.
-- Telegram 처리 알림에는 접수 ID, 시각, 장치, 건수, 상태와 오류 코드만 전달한다. 문의 알림은 별도 설정이다.
+- 문의 접수는 종료했다. 구버전에서 접수한 문의는 기존 정책대로 접수일부터 90일이 지나면 삭제한다.
+- Telegram 처리 알림에는 접수 ID, 시각, 장치, 건수, 상태와 오류 코드만 전달한다.
 
 정식 공개 전에는 [개인정보·개인위치정보 출시 검토서](../docs/privacy-legal-review.md)의 출시 차단
 항목을 전부 완료해야 한다. 특히 운수회사/운전자 사이의 적법한 처리 근거와 위치정보사업·

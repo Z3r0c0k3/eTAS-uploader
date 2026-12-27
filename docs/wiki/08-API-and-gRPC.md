@@ -31,10 +31,9 @@
 - `PUT /v1/notifications/device`에서 현재 로그인에 FCM 토큰을 연결하고 `DELETE`로 해제합니다.
 - `GET /v1/submissions/:id/official-result`는 로그인한 사용자에게 본인의 공단 결과만 반환합니다. 세부 상태는 [결과 알림 문서](../10-result-notifications.md)를 참조하세요.
 
-## 관리자와 문의
+## 관리자
 
-- `POST /v1/public/inquiries`에서 서비스 문의를 받습니다. 계정은 관리자가 발급합니다.
-- 관리자는 `POST /admin/login`으로 인증하고 `/admin/api/users`, `/admin/api/inquiries`, `/admin/api/database` 하위 경로를 사용합니다. 변경 요청에는 세션과 CSRF 검증이 적용됩니다.
+- 관리자는 `POST /admin/login`으로 인증하고 `/admin/api/users`, `/admin/api/database` 하위 경로를 사용합니다. 변경 요청에는 세션과 CSRF 검증이 적용됩니다.
 
 ## 에이전트 계약
 

@@ -16,6 +16,12 @@ describe("DTR 사전검증", () => {
     expect(validateDtr({ name: "drive.dtr", size: 10 })).toContain("너무 작아요");
   });
 
+  it("원본 용량을 초과할 경우 허용 크기를 안내한다", () => {
+    const size = 512 * 1024 ** 2 + 1;
+    expect(validateDtr({ name: "drive.DTR", size })).toContain("512MiB");
+    expect(validateItrTxt({ name: "drive.TXT", size })).toContain("512MiB");
+  });
+
   it("파일 크기를 표시한다", () => {
     expect(formatBytes(1024 * 1024)).toBe("1.0 MB");
   });

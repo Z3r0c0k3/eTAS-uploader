@@ -1,26 +1,15 @@
 import { RetryLater } from "./result-delivery.js";
-import type { InquiryRecord, SubmissionRecord } from "./domain.js";
+import type { SubmissionRecord } from "./domain.js";
 
-export interface InquiryNotifier {
-  sendInquiry(inquiry: InquiryRecord): Promise<void>;
-}
-
-export class TelegramInquiryNotifier implements InquiryNotifier {
+export class TelegramResultNotifier {
   constructor(
     private readonly botToken: string,
     private readonly chatId: string,
     private readonly request: typeof fetch = fetch,
   ) {}
 
-  async sendInquiry(inquiry: InquiryRecord): Promise<void> {
-    await this.send(inquiryMessage(inquiry));
-  }
-
-  async sendResult(item: SubmissionRecord): Promise<void> {
-    await this.send(resultMessage(item));
-  }
-
-  private async send(text: string) {
+  async sendResult(item: ResultSummary): Promise<void> {
+    const text = resultMessage(item);
     const response = await this.request(
       `https://api.telegram.org/bot${this.botToken}/sendMessage`,
       {
@@ -47,18 +36,10 @@ export class TelegramInquiryNotifier implements InquiryNotifier {
   }
 }
 
-function inquiryMessage(inquiry: InquiryRecord): string {
-  return [
-    "[eTAS 새 문의]",
-    "유형: 서비스 문의",
-    `전화번호: ${inquiry.contact}`,
-    `내용: ${inquiry.message || "없음"}`,
-    `접수시각: ${inquiry.createdAt}`,
-    `문의 ID: ${inquiry.id}`,
-  ].join("\n");
-}
+type ResultSummary = Pick<SubmissionRecord, "id" | "mode" | "state" | "deviceType" | "fileCount"
+  | "updatedAt" | "validation" | "transmission" | "errorCode">;
 
-function resultMessage(item: SubmissionRecord): string {
+function resultMessage(item: ResultSummary): string {
   const validationOnly = item.mode === "VALIDATE_ONLY";
   const failed = item.state === "FAILED" || item.state === "STALLED";
   const title = item.state === "STALLED" ? "⚠️ 처리 중단 · 제출 여부 확인 필요"

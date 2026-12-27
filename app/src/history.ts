@@ -94,28 +94,28 @@ export function guidance(item: Submission) {
     switch (item.errorCode) {
       case "ETAS_LOGIN_FAILED":
       case "ETAS_ACCOUNT_MISMATCH":
-        return "공단 계정을 확인할 수 없어요. 설정에서 공단 아이디와 비밀번호를 확인한 뒤 관리자에게 문의해주세요.";
+        return "공단 계정을 확인할 수 없어요. 설정에서 공단 아이디와 비밀번호를 다시 입력하고 저장해주세요.";
       case "ETAS_NO_TRANSFERABLE_FILES":
         return "전송 가능한 파일이 없어요. 원본의 운행 기간과 장치 종류가 맞는지 확인해주세요.";
       case "ETAS_VALIDATION_AMBIGUOUS":
-        return "공단 검사 건수가 서로 맞지 않아 중단했어요. 다시 보내기 전에 관리자에게 접수 번호를 알려주세요.";
+        return "공단 검사 건수가 서로 맞지 않아 중단했어요. 원본 파일 수와 검사 결과를 비교해주세요.";
       case "ETAS_TRANSMIT_INSUFFICIENT_SUCCESS":
-        return "성공 건수가 처리 기준에 미달했어요. 일부 기록은 이미 전송됐을 수 있으니 공단 내역을 확인한 뒤 관리자에게 문의해주세요.";
+        return "성공 건수가 처리 기준에 미달했어요. 일부 기록은 이미 전송됐을 수 있으니 공단 내역에서 누락된 기록을 확인해주세요.";
       case "ETAS_TRANSMIT_TIMEOUT":
         return "공단의 응답을 제때 받지 못했어요. 이미 전송됐을 수 있으니 다시 보내기 전에 공단 내역을 확인해주세요.";
       default:
-        return "처리를 끝내지 못했어요. 같은 파일을 다시 보내기 전에 접수 번호와 업로드 일시를 관리자에게 알려주세요.";
+        return "처리를 끝내지 못했어요. 다시 보내기 전에 공단에서 같은 시간대의 전송 내역을 확인해 중복 제출을 피해주세요.";
     }
   }
   if (item.state === "READY_TO_TRANSMIT") {
     return item.mode === "VALIDATE_ONLY"
       ? "검사 전용으로 처리해 공단에 보내지 않았어요. 제출하려면 설정에서 ‘공단 전송 사용’을 켠 뒤 파일을 다시 보내세요."
-      : "검사까지 완료됐지만 공단에 전송되지 않았어요. 관리자에게 확인해주세요.";
+      : "검사를 마쳤지만 공단에 전송되지 않았어요. 검사 결과와 설정의 ‘공단 전송 사용’을 확인해주세요.";
   }
   if (item.state === "SUCCESS" && item.mode === "TRANSMIT") {
     const c = countsFor(item);
     return c.failed || c.rejected
-      ? "검사에서 제외된 기록과 전송에 실패한 기록은 따로 표시해요. 공단 결과를 확인한 뒤 누락된 기록만 관리자에게 문의해주세요."
+      ? "검사에서 제외된 기록과 전송에 실패한 기록은 따로 표시해요. 다시 보내기 전에 아래 공단 결과와 원본 기록을 비교해주세요."
       : "공단 전송 처리가 끝났어요. 아래에서 eTAS의 세부 결과를 확인하세요.";
   }
   if (pending(item)) return item.mode === "TRANSMIT"

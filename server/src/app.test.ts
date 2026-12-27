@@ -14,8 +14,7 @@ import { buildApp } from "./app.js";
 import type { ServerConfig } from "./config.js";
 import { SecretBox, hashToken } from "./crypto.js";
 import { AppDatabase } from "./database.js";
-import type { AgentPort, DeviceType, InquiryRecord } from "./domain.js";
-import type { InquiryNotifier } from "./telegram.js";
+import type { AgentPort, DeviceType } from "./domain.js";
 import { SubmissionWorker } from "./worker.js";
 
 class FakeAgent implements AgentPort {
@@ -74,14 +73,6 @@ class FakeAgent implements AgentPort {
   }
 
   close(): void {}
-}
-
-class FakeInquiryNotifier implements InquiryNotifier {
-  inquiries: InquiryRecord[] = [];
-
-  async sendInquiry(inquiry: InquiryRecord): Promise<void> {
-    this.inquiries.push(inquiry);
-  }
 }
 
 test("Health API가 Windows 에이전트의 실제 연결 상태를 반영", async (context) => {
@@ -166,12 +157,10 @@ test("Windows 전송구간이 평문 gRPC이면 출시 준비와 로그인을 �
   assert.equal(registration.json().error.code, "LEGAL_PROFILE_REQUIRED");
 });
 
-test("공개 홈페이지에 가입·제품 키 발급이 없고 서비스 문의만 접수한다", async (context) => {
+test("가입·제품 키 발급·문의 접수를 공개하지 않고 개인정보 안내를 제공한다", async (context) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-public-"));
-  const notifier = new FakeInquiryNotifier();
   const app = await buildApp(testConfig(dataDir), {
     agent: new FakeAgent(),
-    inquiryNotifier: notifier,
     workerEnabled: false,
   });
   context.after(async () => {
@@ -197,9 +186,10 @@ test("공개 홈페이지에 가입·제품 키 발급이 없고 서비스 문�
     assert.equal((await app.inject({ method: "POST", url, payload: {} })).statusCode, 404);
   }
 
-  const contact = await app.inject({ method: "GET", url: "/contact" });
-  assert.equal(contact.statusCode, 200);
-  assert.match(contact.body, /무엇을 도와드릴까요/);
+  assert.doesNotMatch(home.body, /\/contact|서비스 문의|문의하기/);
+  assert.equal((await app.inject({ method: "GET", url: "/contact" })).statusCode, 404);
+  assert.equal((await app.inject({ method: "POST", url: "/v1/public/inquiries",
+    payload: { type: "SUPPORT", privacyConsent: "yes" } })).statusCode, 404);
 
   const privacy = await app.inject({ method: "GET", url: "/privacy" });
   assert.equal(privacy.statusCode, 200);
@@ -216,50 +206,25 @@ test("공개 홈페이지에 가입·제품 키 발급이 없고 서비스 문�
   assert.equal(privacyConfig.json().privacyVersion, PRIVACY_VERSION);
   assert.equal(privacyConfig.json().locationTermsVersion, LOCATION_TERMS_VERSION);
 
-  const noConsent = await app.inject({
-    method: "POST",
-    url: "/v1/public/inquiries",
-    payload: { type: "SUPPORT", contact: "01000000000", message: "문의합니다" },
-  });
-  assert.equal(noConsent.statusCode, 400);
-  assert.equal(noConsent.json().error.code, "PRIVACY_CONSENT_REQUIRED");
+});
 
-  const submitted = await app.inject({
-    method: "POST",
-    url: "/v1/public/inquiries",
-    payload: {
-      type: "SUPPORT",
-      contact: "010-0000-0000",
-      message: "ITR-100L 한 대",
-      privacyConsent: "yes",
-    },
-  });
-  assert.equal(submitted.statusCode, 201, submitted.body);
-  assert.match(submitted.json().id, /^[0-9a-f-]{36}$/);
-  assert.equal(submitted.json().notificationDelivered, true);
-  assert.equal(notifier.inquiries.length, 1);
-  assert.equal(notifier.inquiries[0]?.contact, "01000000000");
-  assert.equal(notifier.inquiries[0]?.vehicleNumber, "");
-
-  const removedPurchase = await app.inject({
-    method: "POST", url: "/v1/public/inquiries",
-    payload: { type: "PURCHASE", contact: "01000000000", message: "발급", privacyConsent: "yes" },
-  });
-  assert.equal(removedPurchase.statusCode, 400);
-  assert.equal(removedPurchase.json().error.code, "INVALID_INQUIRY_TYPE");
-
-  const invalidPhone = await app.inject({
-    method: "POST",
-    url: "/v1/public/inquiries",
-    payload: {
-      type: "SUPPORT",
-      contact: "support@example.com",
-      message: "차량 문의",
-      privacyConsent: "yes",
-    },
-  });
-  assert.equal(invalidPhone.statusCode, 400);
-  assert.equal(invalidPhone.json().error.code, "INVALID_PHONE_NUMBER");
+test("구버전 문의는 만료된 기록만 정리하고 새 설치에는 문의 테이블을 만들지 않는다", async (context) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-retention-"));
+  context.after(() => rm(dataDir, { recursive: true, force: true }));
+  const file = path.join(dataDir, "test.sqlite");
+  new AppDatabase(file).close();
+  const raw = new DatabaseSync(file);
+  assert.equal(raw.prepare("SELECT 1 FROM sqlite_master WHERE name='inquiries'").get(), undefined);
+  raw.exec("CREATE TABLE inquiries (created_at TEXT); INSERT INTO inquiries VALUES ('2000-01-01');");
+  raw.prepare("INSERT INTO inquiries VALUES (?)").run(new Date().toISOString());
+  const db = new AppDatabase(file);
+  try {
+    assert.equal(raw.prepare("SELECT count(*) AS n FROM inquiries").get()?.n, 1);
+    assert.equal(db.listAdminTables().some(t => t.name === "inquiries"), false);
+  } finally {
+    db.close();
+    raw.close();
+  }
 });
 
 test("로그인 실패가 반복되면 같은 ID의 다른 IP 시도도 제한하고 업로드는 인증을 요구한다", async (context) => {
@@ -401,36 +366,15 @@ test("/admin 비밀번호와 TOTP 로그인 후 허가한 사용자만 발급·�
     headers: { cookie: sessionCookie },
   });
   assert.match(dashboard.body, /서비스 통합 관리자/);
-  assert.match(dashboard.body, /서비스 문의/);
+  assert.doesNotMatch(dashboard.body, /서비스 문의|inquiries/);
   assert.match(dashboard.body, /데이터베이스 관리/);
   const csrfToken = dashboard.body.match(/name="csrf-token" content="([A-Za-z0-9_-]+)"/)?.[1];
   assert.ok(csrfToken);
 
-  const publicInquiry = await app.inject({
-    method: "POST",
-    url: "/v1/public/inquiries",
-    payload: {
-      type: "SUPPORT",
-      contact: "010-0000-0000",
-      message: "로그인 문의",
-      privacyConsent: "yes",
-    },
-  });
-  assert.equal(publicInquiry.statusCode, 201);
-  const inquiries = await app.inject({
-    method: "GET",
-    url: "/admin/api/inquiries",
-    headers: { cookie: sessionCookie },
-  });
-  assert.equal(inquiries.statusCode, 200);
-  assert.equal(inquiries.json().items[0].message, "로그인 문의");
-  const inquiryId = inquiries.json().items[0].id as string;
-  const deletedInquiry = await app.inject({
-    method: "DELETE",
-    url: `/admin/api/inquiries/${inquiryId}`,
-    headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
-  });
-  assert.equal(deletedInquiry.statusCode, 204);
+  assert.equal((await app.inject({ method: "GET", url: "/admin/api/inquiries",
+    headers: { cookie: sessionCookie } })).statusCode, 404);
+  assert.equal((await app.inject({ method: "DELETE", url: "/admin/api/inquiries/old",
+    headers: { cookie: sessionCookie, "x-csrf-token": csrfToken } })).statusCode, 404);
 
   assert.match(dashboard.body, /create-user-form/);
   const headers = { cookie: sessionCookie, "x-csrf-token": csrfToken };
@@ -506,23 +450,21 @@ test("/admin 비밀번호와 TOTP 로그인 후 허가한 사용자만 발급·�
     headers: { cookie: sessionCookie },
   });
   assert.equal(databaseTables.statusCode, 200, databaseTables.body);
-  assert.ok(databaseTables.json().items.some((item: { name: string }) => item.name === "inquiries"));
+  assert.ok(databaseTables.json().items.some((item: { name: string }) => item.name === "devices"));
 
-  assert.doesNotMatch(databaseTables.body, /app_users/);
+  assert.doesNotMatch(databaseTables.body, /app_users|inquiries/);
   const protectedTable = await app.inject({ method: "GET", url: "/admin/api/database/app_users", headers });
   assert.equal(protectedTable.statusCode, 400);
 
   const insertedDbRow = await app.inject({
     method: "POST",
-    url: "/admin/api/database/inquiries",
+    url: "/admin/api/database/devices",
     headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
     payload: {
       values: {
-        id: "crud-inquiry",
-        type: "SUPPORT",
-        contact: "01000000000",
-        vehicle_number: "9999",
-        message: "통합 CRUD 테스트",
+        id: "crud-device",
+        name: "통합 CRUD 테스트",
+        token_hash: hashToken("fixture-device"),
         created_at: new Date().toISOString(),
       },
     },
@@ -531,18 +473,18 @@ test("/admin 비밀번호와 TOTP 로그인 후 허가한 사용자만 발급·�
 
   const dbPage = await app.inject({
     method: "GET",
-    url: "/admin/api/database/inquiries?limit=50&offset=0",
+    url: "/admin/api/database/devices?limit=50&offset=0",
     headers: { cookie: sessionCookie },
   });
   assert.equal(dbPage.statusCode, 200, dbPage.body);
   assert.equal(dbPage.json().primaryKey, "id");
-  assert.ok(dbPage.json().rows.some((item: { id: string }) => item.id === "crud-inquiry"));
+  assert.ok(dbPage.json().rows.some((item: { id: string }) => item.id === "crud-device"));
 
   const updatedDbRow = await app.inject({
     method: "PATCH",
-    url: "/admin/api/database/inquiries/crud-inquiry",
+    url: "/admin/api/database/devices/crud-device",
     headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
-    payload: { values: { message: "수정 완료" } },
+    payload: { values: { name: "수정 완료" } },
   });
   assert.equal(updatedDbRow.statusCode, 200, updatedDbRow.body);
 
@@ -555,7 +497,7 @@ test("/admin 비밀번호와 TOTP 로그인 후 허가한 사용자만 발급·�
 
   const deletedDbRow = await app.inject({
     method: "DELETE",
-    url: "/admin/api/database/inquiries/crud-inquiry",
+    url: "/admin/api/database/devices/crud-device",
     headers: { cookie: sessionCookie, "x-csrf-token": csrfToken },
   });
   assert.equal(deletedDbRow.statusCode, 204, deletedDbRow.body);

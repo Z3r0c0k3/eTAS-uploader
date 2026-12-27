@@ -47,17 +47,6 @@ export interface AppUserRecord {
   lastLoginAt: string;
 }
 
-export type InquiryType = "PURCHASE" | "SUPPORT";
-
-export interface InquiryRecord {
-  id: string;
-  type: InquiryType;
-  contact: string;
-  vehicleNumber: string;
-  message: string;
-  createdAt: string;
-}
-
 export interface AccountRecord {
   id: string;
   deviceId: string;

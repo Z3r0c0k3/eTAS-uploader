@@ -11,8 +11,6 @@ import type {
   AppUserRecord,
   DeviceType,
   DeviceRecord,
-  InquiryRecord,
-  InquiryType,
   SubmissionRecord,
   SubmissionState,
   SubmitMode,
@@ -66,7 +64,6 @@ const ADMIN_TABLES = [
   "result_links",
   "itr_batches",
   "itr_batch_files",
-  "inquiries",
   "privacy_consents",
 ] as const;
 
@@ -220,16 +217,6 @@ export class AppDatabase {
         UNIQUE(batch_id, name_key)
       );
       CREATE INDEX IF NOT EXISTS idx_itr_batch_files_batch ON itr_batch_files(batch_id);
-
-      CREATE TABLE IF NOT EXISTS inquiries (
-        id TEXT PRIMARY KEY,
-        type TEXT NOT NULL CHECK (type IN ('PURCHASE', 'SUPPORT')),
-        contact TEXT NOT NULL,
-        vehicle_number TEXT NOT NULL DEFAULT '',
-        message TEXT NOT NULL,
-        created_at TEXT NOT NULL
-      );
-      CREATE INDEX IF NOT EXISTS idx_inquiries_created ON inquiries(created_at DESC);
 
       CREATE TABLE IF NOT EXISTS privacy_consents (
         id TEXT PRIMARY KEY,
@@ -538,39 +525,9 @@ export class AppDatabase {
     return row ? appUserFromRow(row) : undefined;
   }
 
-  createInquiry(input: {
-    id: string;
-    type: InquiryType;
-    contact: string;
-    vehicleNumber: string;
-    message: string;
-  }): InquiryRecord {
-    const createdAt = timestamp();
-    this.db
-      .prepare(
-        `INSERT INTO inquiries(id, type, contact, vehicle_number, message, created_at)
-         VALUES (?, ?, ?, ?, ?, ?)`,
-      )
-      .run(input.id, input.type, input.contact, input.vehicleNumber, input.message, createdAt);
-    return { ...input, createdAt };
-  }
-
-  listInquiries(limit = 100): InquiryRecord[] {
-    return (
-      this.db
-        .prepare(
-          `SELECT id, type, contact, vehicle_number, message, created_at
-           FROM inquiries ORDER BY created_at DESC LIMIT ?`,
-        )
-        .all(limit) as Row[]
-    ).map(inquiryFromRow);
-  }
-
-  deleteInquiry(id: string): boolean {
-    return Boolean(this.db.prepare("DELETE FROM inquiries WHERE id = ?").run(id).changes);
-  }
-
+  // Old installations keep their original retention deadline. New ones never collect inquiries.
   purgeExpiredInquiries(retentionDays: number): number {
+    if (!this.db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='inquiries'").get()) return 0;
     const cutoff = new Date(Date.now() - retentionDays * 24 * 60 * 60 * 1_000).toISOString();
     return Number(this.db.prepare("DELETE FROM inquiries WHERE created_at < ?").run(cutoff).changes);
   }
@@ -1219,17 +1176,6 @@ function appUserFromRow(row: Row): AppUserRecord {
     active: number(row, "active") === 1,
     createdAt: string(row, "created_at"),
     lastLoginAt: string(row, "last_login_at"),
-  };
-}
-
-function inquiryFromRow(row: Row): InquiryRecord {
-  return {
-    id: string(row, "id"),
-    type: string(row, "type") as InquiryType,
-    contact: string(row, "contact"),
-    vehicleNumber: string(row, "vehicle_number"),
-    message: string(row, "message"),
-    createdAt: string(row, "created_at"),
   };
 }
 

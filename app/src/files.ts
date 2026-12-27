@@ -53,14 +53,14 @@ function validateRecord(file: Pick<File, "name" | "size">, type: Account["device
   if (type === "ECO_DTG_1000") return validateDtr(file);
   if (!file.name.toLowerCase().endsWith(".d20")) return "GNC-2000 D20 파일이 아니에요";
   if (file.size <= 0) return "기록이 비어 있어요";
-  if (file.size > MAX_DTR_BYTES) return "파일이 너무 커요. 관리자에게 문의해주세요";
+  if (file.size > MAX_DTR_BYTES) return "파일 크기가 512MiB를 넘어요. 선택한 원본 파일을 확인해주세요.";
   return null;
 }
 
 export function validateItrTxt(file: Pick<File, "name" | "size">): string | null {
   if (!file.name.toLowerCase().endsWith(".txt")) return "ITR TXT 운행기록 파일이 아니에요";
   if (file.size <= 0) return "기록이 비어 있어요";
-  if (file.size > MAX_DTR_BYTES) return "파일이 너무 커요. 관리자에게 문의해주세요";
+  if (file.size > MAX_DTR_BYTES) return "파일 크기가 512MiB를 넘어요. 선택한 원본 파일을 확인해주세요.";
   return null;
 }
 
@@ -76,7 +76,7 @@ export function takeSelectedFiles(input: {
 export function validateDtr(file: Pick<File, "name" | "size">): string | null {
   if (!file.name.toLowerCase().endsWith(".dtr")) return "DTR 운행기록 파일이 아니에요";
   if (file.size < MIN_DTR_BYTES) return "기록이 비어 있거나 너무 작아요";
-  if (file.size > MAX_DTR_BYTES) return "파일이 너무 커요. 관리자에게 문의해주세요";
+  if (file.size > MAX_DTR_BYTES) return "파일 크기가 512MiB를 넘어요. 선택한 원본 파일을 확인해주세요.";
   return null;
 }
 

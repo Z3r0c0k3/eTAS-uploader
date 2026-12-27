@@ -10,7 +10,6 @@ type Props = {
   onSessionError: (settings: AppSettings, error: unknown) => void;
   onSettings: () => void;
   onSubmit: () => void;
-  onContact: () => void;
 };
 
 // Each view owns its request. Switching records, switching users or refreshing cancels older reads.
@@ -188,12 +187,11 @@ function OfficialPanel(props: Props & { id: string }) {
 }
 
 function HistoryDetail(props: Props & { id: string }) {
-  const { settings, id, onSelect, onContact, onSettings } = props;
+  const { settings, id, onSelect, onSettings } = props;
   const request = useRead(props, useCallback((signal: AbortSignal) =>
     getSubmission(settings, id, signal), [settings, id]), pending);
   const item = request.data;
   const counts = item && countsFor(item);
-  const failure = item?.state === "FAILED" || item?.state === "STALLED";
   const settingsAction = item?.state === "READY_TO_TRANSMIT" || item?.errorCode === "ETAS_LOGIN_FAILED"
     || item?.errorCode === "ETAS_ACCOUNT_MISMATCH";
   return (
@@ -215,8 +213,6 @@ function HistoryDetail(props: Props & { id: string }) {
             {(counts.partial || (item.state === "SUCCESS" && !counts.transmission)) &&
               <p className="warning-copy">일부 건수가 없거나 합계가 맞지 않아요. 확인된 값만 표시합니다.</p>}
             {settingsAction && <button className="secondary-button" onClick={onSettings}>설정 확인하기</button>}
-            {(failure || !!counts.failed || !!counts.rejected) &&
-              <button className="secondary-button" onClick={onContact}>처리 결과 문의하기</button>}
           </section>
           {item.state === "SUCCESS" && item.mode === "TRANSMIT" && <OfficialPanel {...props} />}
           <section className="setting-card history-info">

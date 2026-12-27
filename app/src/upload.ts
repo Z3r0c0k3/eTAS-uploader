@@ -91,7 +91,7 @@ export async function uploadRecords(
     // Each accepted file has its own result, even when a later file fails.
     onReceipt?.(receipt);
     if (receipt.state === "FAILED" || receipt.state === "STALLED") {
-      throw new Error("이전에 접수한 기록 처리에 문제가 있어요. 중복 전송을 막기 위해 관리자 확인이 필요합니다. 업로드 내역을 확인해주세요.");
+      throw new Error("이전에 접수한 기록 처리에 문제가 있어요. 중복 전송을 막기 위해 다시 보내기 전에 업로드 내역에서 처리 상태를 확인해주세요.");
     }
   };
   if (archive) {

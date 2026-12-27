@@ -21,6 +21,6 @@ Fastify가 앱 API, 서비스 안내 페이지와 관리 화면을 제공합니�
 
 ## 웹 화면
 
-`/contact`에서 서비스 문의를 접수합니다. Telegram 알림 전송에 실패해도 문의는 DB에 저장됩니다. `/admin`은 허용된 관리망에서만 열리며 [관리자가 사용자 계정을 발급](11-User-Accounts.md)합니다.
+모든 최종 처리 결과는 설정한 운영자 개인 Telegram 대화로 전송합니다. `/admin`은 허용된 관리망에서만 열리며 [관리자가 사용자 계정을 발급](11-User-Accounts.md)합니다.
 
 [API 계약](08-API-and-gRPC.md) · [데이터 보관과 삭제](07-Database-and-Data-Lifecycle.md) · [목차](Home.md)

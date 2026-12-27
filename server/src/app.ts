@@ -28,7 +28,6 @@ import { AppDatabase, type AdminDatabaseValue } from "./database.js";
 import { createRecordArchive } from "./itr-archive.js";
 import { convertRecordZip, isSafeUploadName } from "./record-zip.js";
 import {
-  contactPage,
   homePage,
   PUBLIC_SCRIPT,
   PUBLIC_STYLES,
@@ -44,10 +43,7 @@ import type {
 import { FirebaseSender, ResultDelivery, type ResultServices } from "./result-delivery.js";
 import { SubmissionWorker } from "./worker.js";
 import { isIpAllowed } from "./network.js";
-import {
-  TelegramInquiryNotifier,
-  type InquiryNotifier,
-} from "./telegram.js";
+import { TelegramResultNotifier } from "./telegram.js";
 import { parseResultFormJson, renderResultPostPage } from "./result-link.js";
 import {
   LOCATION_TERMS_VERSION,
@@ -60,7 +56,6 @@ const MAX_BATCH_FILES = 2_000;
 
 export interface BuildAppOptions {
   agent?: AgentPort;
-  inquiryNotifier?: InquiryNotifier;
   resultServices?: ResultServices;
   workerEnabled?: boolean;
 }
@@ -98,14 +93,8 @@ export async function buildApp(
   );
   const loginLimiter = new AppLoginLimiter();
   const adminLoginAttempts = new Map<string, { failures: number; resetAt: number }>();
-  const publicInquiryAttempts = new Map<string, { count: number; resetAt: number }>();
-  const inquiryNotifier = options.inquiryNotifier ?? (
-    config.telegram.botToken && config.telegram.chatId
-      ? new TelegramInquiryNotifier(config.telegram.botToken, config.telegram.chatId)
-      : undefined
-  );
   const telegram = config.telegram.botToken && config.telegram.resultChatId
-    ? new TelegramInquiryNotifier(config.telegram.botToken, config.telegram.resultChatId)
+    ? new TelegramResultNotifier(config.telegram.botToken, config.telegram.resultChatId)
     : undefined;
   const services: ResultServices = options.resultServices ?? {
     push: config.fcmProjectId ? new FirebaseSender(config.fcmProjectId) : undefined,
@@ -205,10 +194,6 @@ export async function buildApp(
     return publicHtmlReply(reply, homePage());
   });
 
-  app.get("/contact", async (_request, reply) => {
-    return publicHtmlReply(reply, contactPage());
-  });
-
   app.get("/privacy", async (_request, reply) => {
     return publicHtmlReply(reply, privacyPage(config.legal));
   });
@@ -224,54 +209,6 @@ export async function buildApp(
     locationTermsUrl: `${config.publicUrl}/location-terms`,
     legalReady: missingReleasePrivacyRequirements(config).length === 0,
   }));
-
-  app.post("/v1/public/inquiries", async (request, reply) => {
-    const now = Date.now();
-    const attempt = publicInquiryAttempts.get(request.ip);
-    if (attempt && attempt.resetAt <= now) publicInquiryAttempts.delete(request.ip);
-    const current = publicInquiryAttempts.get(request.ip);
-    if (current && current.count >= 5) {
-      throw new AppError(429, "INQUIRY_RATE_LIMITED", "문의 접수가 너무 많습니다. 잠시 후 다시 시도해주세요");
-    }
-    publicInquiryAttempts.set(request.ip, {
-      count: (current?.count ?? 0) + 1,
-      resetAt: current?.resetAt ?? now + 60 * 60_000,
-    });
-
-    const body = objectBody(request.body);
-    if (body.website) return reply.status(202).send({ ok: true });
-    if (body.privacyConsent !== "yes") {
-      throw new AppError(400, "PRIVACY_CONSENT_REQUIRED", "개인정보 수집 동의가 필요합니다");
-    }
-    if (body.type !== "SUPPORT") {
-      throw new AppError(400, "INVALID_INQUIRY_TYPE", "서비스 문의만 접수할 수 있습니다");
-    }
-    const message = typeof body.message === "string" ? body.message.trim() : "";
-    if (!message) {
-      throw new AppError(400, "INQUIRY_MESSAGE_REQUIRED", "문의 내용을 입력해주세요");
-    }
-    const inquiry = database.createInquiry({
-      id: randomUUID(),
-      type: "SUPPORT",
-      contact: phoneNumberField(body.contact),
-      vehicleNumber: "",
-      message: message.slice(0, 1_000),
-    });
-    let notificationDelivered = false;
-    if (inquiryNotifier) {
-      try {
-        await inquiryNotifier.sendInquiry(inquiry);
-        notificationDelivered = true;
-      } catch (error) {
-        app.log.error({ error: safeMessage(error), inquiryId: inquiry.id }, "Telegram 문의 알림 전송 실패");
-      }
-    }
-    return reply.status(201).send({
-      id: inquiry.id,
-      createdAt: inquiry.createdAt,
-      notificationDelivered,
-    });
-  });
 
   app.get<{ Params: { token: string } }>(
     "/v1/results/:token",
@@ -438,21 +375,6 @@ export async function buildApp(
       return reply.status(204).send();
     },
   );
-
-  app.get("/admin/api/inquiries", async (request, reply) => {
-    adminNoStore(reply);
-    requireAdminSession(request);
-    return { items: database.listInquiries(100) };
-  });
-
-  app.delete<{ Params: { id: string } }>("/admin/api/inquiries/:id", async (request, reply) => {
-    adminNoStore(reply);
-    requireAdminSession(request, true);
-    if (!database.deleteInquiry(request.params.id)) {
-      throw new AppError(404, "INQUIRY_NOT_FOUND", "문의를 찾을 수 없습니다");
-    }
-    return reply.status(204).send();
-  });
 
   app.get("/admin/api/users", async (request, reply) => {
     adminNoStore(reply);
@@ -1241,18 +1163,6 @@ function requiredText(value: unknown, name: string, min: number, max: number): s
     throw new AppError(400, "INVALID_FIELD", `${name} 길이가 올바르지 않습니다`);
   }
   return normalized;
-}
-
-function phoneNumberField(value: unknown): string {
-  const input = requiredText(value, "contact", 9, 20);
-  if (!/^[0-9()\-\s]+$/.test(input)) {
-    throw new AppError(400, "INVALID_PHONE_NUMBER", "올바른 전화번호를 입력해주세요");
-  }
-  const phone = input.replace(/[^0-9]/g, "");
-  if (!/^0\d{8,10}$/.test(phone)) {
-    throw new AppError(400, "INVALID_PHONE_NUMBER", "올바른 전화번호를 입력해주세요");
-  }
-  return phone;
 }
 
 function adminHtmlHeaders(reply: FastifyReply): void {
