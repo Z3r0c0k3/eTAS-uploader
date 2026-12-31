@@ -27,6 +27,7 @@ export interface ServerConfig {
 export interface TelegramConfig {
   botToken?: string;
   resultChatId?: string;
+  errorChatId?: string;
 }
 
 export interface LegalProfile {
@@ -50,6 +51,7 @@ export function loadConfig(
   const dataDir = path.resolve(cwd, env.ETAS_DATA_DIR ?? "data");
   const telegramBotToken = optional(env.ETAS_TELEGRAM_BOT_TOKEN);
   const telegramChatId = optional(env.ETAS_TELEGRAM_CHAT_ID);
+  const errorChatId = optional(env.ETAS_TELEGRAM_ERROR_CHAT_ID);
   const resultChatId = optional(env.ETAS_TELEGRAM_RESULT_CHAT_ID);
   const fcmProjectId = optional(env.ETAS_FCM_PROJECT_ID);
   if (resultChatId && !/^[1-9][0-9]{0,19}$/.test(resultChatId)) {
@@ -59,7 +61,7 @@ export function loadConfig(
     throw new Error("ETAS_FCM_PROJECT_ID 값이 올바르지 않습니다");
   }
   const processingRole = legalProcessingRole(env.ETAS_PROCESSING_ROLE);
-  if (Boolean(telegramBotToken) !== Boolean(telegramChatId || resultChatId)) {
+  if (Boolean(telegramBotToken) !== Boolean(telegramChatId || resultChatId || errorChatId)) {
     throw new Error("Telegram 봇 토큰과 수신 대화 ID를 함께 설정해주세요");
   }
   return {
@@ -96,6 +98,7 @@ export function loadConfig(
     ),
     telegram: {
       botToken: telegramBotToken,
+      errorChatId,
       resultChatId: resultChatId ?? (telegramChatId && /^[1-9][0-9]{0,19}$/.test(telegramChatId) ? telegramChatId : undefined),
     },
     fcmProjectId,

@@ -31,3 +31,14 @@ test("처리 알림은 운영자 개인 대화로만 보내고 문의 수신 그
   assert.throws(() => loadConfig({ ...env, ETAS_TELEGRAM_RESULT_CHAT_ID: "-100" }));
   assert.throws(() => loadConfig({ ...env, ETAS_FCM_PROJECT_ID: "not a project" }));
 });
+
+test("오류 보고 채널은 별도 지정해야 하며 처리 알림과 독립적으로 설정할 수 있다", () => {
+  const token = { ...baseEnv, ETAS_TELEGRAM_BOT_TOKEN: "test" };
+  assert.throws(() => loadConfig(token));
+  assert.throws(() => loadConfig({ ...baseEnv, ETAS_TELEGRAM_ERROR_CHAT_ID: "-100123" }));
+  assert.equal(loadConfig({ ...token, ETAS_TELEGRAM_CHAT_ID: "-100123" }).telegram.errorChatId, undefined);
+  assert.equal(loadConfig({ ...token, ETAS_TELEGRAM_RESULT_CHAT_ID: "123" }).telegram.errorChatId, undefined);
+  const { telegram } = loadConfig({ ...token, ETAS_TELEGRAM_ERROR_CHAT_ID: " -100123 " });
+  assert.equal(telegram.resultChatId, undefined);
+  assert.equal(telegram.errorChatId, "-100123");
+});

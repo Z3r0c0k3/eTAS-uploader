@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, openAsBlob } from "node:fs";
 import { mkdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -26,7 +26,8 @@ import { missingLegalProfile, type ServerConfig } from "./config.js";
 import { hashToken, SecretBox, secureEqual } from "./crypto.js";
 import { AppDatabase, type AdminDatabaseValue } from "./database.js";
 import { createRecordArchive } from "./itr-archive.js";
-import { convertRecordZip, isSafeUploadName } from "./record-zip.js";
+import { convertRecordZip, isSafeUploadName, validateReportZip } from "./record-zip.js";
+import { prepareReportDirectory, receiveReport } from "./upload-report.js";
 import {
   homePage,
   PUBLIC_SCRIPT,
@@ -43,7 +44,7 @@ import type {
 import { FirebaseSender, ResultDelivery, type ResultServices } from "./result-delivery.js";
 import { SubmissionWorker } from "./worker.js";
 import { isIpAllowed } from "./network.js";
-import { TelegramResultNotifier } from "./telegram.js";
+import { TelegramResultNotifier, TelegramUploadErrorNotifier, type UploadErrorNotifier } from "./telegram.js";
 import { parseResultFormJson, renderResultPostPage } from "./result-link.js";
 import {
   LOCATION_TERMS_VERSION,
@@ -57,6 +58,7 @@ const MAX_BATCH_FILES = 2_000;
 export interface BuildAppOptions {
   agent?: AgentPort;
   resultServices?: ResultServices;
+  uploadErrorNotifier?: UploadErrorNotifier;
   workerEnabled?: boolean;
 }
 
@@ -67,6 +69,7 @@ export async function buildApp(
   await mkdir(path.join(config.dataDir, "uploads"), { recursive: true, mode: 0o700 });
   await mkdir(path.join(config.dataDir, "itr-batches"), { recursive: true, mode: 0o700 });
 
+  const reportDir = await prepareReportDirectory(config.dataDir);
   const app = Fastify({
     logger: true,
     bodyLimit: config.uploadMaxBytes + 1024 * 1024,
@@ -93,6 +96,12 @@ export async function buildApp(
   );
   const loginLimiter = new AppLoginLimiter();
   const adminLoginAttempts = new Map<string, { failures: number; resetAt: number }>();
+  const reportAttempts = new Map<string, { count: number; resetAt: number }>();
+  const reportNotifier = options.uploadErrorNotifier ?? (
+    config.telegram.botToken && config.telegram.errorChatId
+      ? new TelegramUploadErrorNotifier(config.telegram.botToken, config.telegram.errorChatId)
+      : undefined
+  );
   const telegram = config.telegram.botToken && config.telegram.resultChatId
     ? new TelegramResultNotifier(config.telegram.botToken, config.telegram.resultChatId)
     : undefined;
@@ -127,6 +136,9 @@ export async function buildApp(
   database.results.purgeExpiredDevices();
   database.purgeExpiredSubmissionHistory(90);
   const privacyHousekeepingTimer = setInterval(() => {
+    for (const [id, attempt] of reportAttempts) {
+      if (attempt.resetAt <= Date.now()) reportAttempts.delete(id);
+    }
     void runPrivacyHousekeeping(database, config.dataDir, app);
   }, 60 * 60_000);
   privacyHousekeepingTimer.unref();
@@ -150,7 +162,9 @@ export async function buildApp(
 
   app.addHook("onRequest", async (request, reply) => {
     const pathname = request.routeOptions.url ?? request.url.split("?", 1)[0] ?? "";
-    if (pathname.startsWith("/v1/submissions")) reply.header("cache-control", "no-store");
+    if (pathname.startsWith("/v1/submissions") || pathname === "/v1/upload-error-reports") {
+      reply.header("cache-control", "no-store");
+    }
     const adminRoute = pathname === "/admin"
       || pathname.startsWith("/admin/")
       || pathname.startsWith("/v1/admin/");
@@ -701,6 +715,44 @@ export async function buildApp(
       force: true,
     });
     return reply.status(204).send();
+  });
+
+  app.post("/v1/upload-error-reports", { logLevel: "silent" }, async (request, reply) => {
+    const device = authenticateConsented(request, database);
+    if (!reportNotifier) {
+      throw new AppError(503, "REPORT_UNAVAILABLE", "개발자 오류 전송 채널이 설정되지 않았습니다");
+    }
+    const now = Date.now();
+    let attempt = reportAttempts.get(device.id);
+    if (!attempt || attempt.resetAt <= now) {
+      attempt = { count: 0, resetAt: now + 60 * 60_000 };
+      reportAttempts.set(device.id, attempt);
+    }
+    if (attempt.count >= 3) {
+      throw new AppError(429, "REPORT_RATE_LIMITED", "오류 전송 요청이 너무 많습니다. 잠시 후 다시 시도해주세요");
+    }
+    attempt.count++;
+
+    const id = randomUUID();
+    const backupPath = path.join(reportDir, id + ".zip");
+    try {
+      const fields = await receiveReport(request, backupPath, config.uploadMaxBytes);
+      const deviceType = accountDeviceType(fields.deviceType);
+      const mode = submitMode(fields.mode);
+      const extension = deviceType === "ITR_100L" ? ".txt" : deviceType === "GNC_2000" ? ".d20" : ".dtr";
+      const fileCount = await validateReportZip(backupPath, extension, MAX_BATCH_FILES, config.uploadMaxBytes);
+      const backup = await openAsBlob(backupPath, { type: "application/zip" });
+      // The token may have been revoked during a large upload.
+      authenticateConsented(request, database);
+      try {
+        await reportNotifier.sendReport({ ...fields, id, deviceType, mode, fileCount }, backup);
+      } catch {
+        throw new AppError(502, "REPORT_DELIVERY_FAILED", "개발자에게 오류 보고를 모두 전송하지 못했습니다");
+      }
+    } finally {
+      await rm(backupPath, { force: true });
+    }
+    return reply.status(201).send({ ok: true, id });
   });
 
   app.post("/v1/itr-archives", (request, reply) => receiveSubmission(request, reply, ".txt"));

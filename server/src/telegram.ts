@@ -1,5 +1,6 @@
 import { RetryLater } from "./result-delivery.js";
-import type { SubmissionRecord } from "./domain.js";
+import { setTimeout as delay } from "node:timers/promises";
+import type { DeviceType, SubmissionRecord, SubmitMode } from "./domain.js";
 
 export class TelegramResultNotifier {
   constructor(
@@ -65,4 +66,62 @@ function resultMessage(item: ResultSummary): string {
   // Never forward filenames, aliases, account names, raw agent errors or result URLs.
   lines.push(`접수 ID ${item.id}`);
   return lines.join("\n");
+}
+
+export interface UploadErrorReport {
+  id: string;
+  deviceType: DeviceType;
+  mode: SubmitMode;
+  failedAt: string;
+  errorCode: string;
+  status: number;
+  appVersion?: string;
+  fileCount: number;
+}
+
+export interface UploadErrorNotifier {
+  sendReport(report: UploadErrorReport, backup: Blob): Promise<void>;
+}
+
+// Telegram sendDocument allows up to 50 MB per document.
+const PART_BYTES = 45 * 1024 * 1024;
+
+export class TelegramUploadErrorNotifier implements UploadErrorNotifier {
+  constructor(
+    private readonly botToken: string,
+    private readonly chatId: string,
+    private readonly request: typeof fetch = fetch,
+  ) {}
+
+  async sendReport(report: UploadErrorReport, backup: Blob): Promise<void> {
+    if (!backup.size) throw new Error("오류 보고에 첨부할 백업이 비어 있습니다");
+    const count = Math.ceil(backup.size / PART_BYTES);
+    const caption = [
+      "[eTAS 업로드 오류]",
+      `보고 ID: ${report.id}`,
+      `오류 발생: ${report.failedAt}`,
+      `오류 코드: ${report.errorCode} (${report.status ? "HTTP " + report.status : "HTTP 응답 없음"})`,
+      `장치: ${report.deviceType} · ${report.mode} · ${report.fileCount}개`,
+      `앱 버전: ${report.appVersion ?? "미상"}`,
+    ];
+    for (let index = 0; index < count; index++) {
+      if (index) await delay(1_000);
+      const form = new FormData();
+      const suffix = count === 1 ? "" : "." + String(index + 1).padStart(3, "0");
+      const part = count === 1 ? backup : backup.slice(index * PART_BYTES, (index + 1) * PART_BYTES);
+      form.append("chat_id", this.chatId);
+      form.append("caption", [...caption, `백업: ${index + 1}/${count}`].join("\n"));
+      form.append("document", part, `report-${report.id}.zip${suffix}`);
+      // Never propagate the Bot API URL or response body into logs or error messages.
+      try {
+        const response = await this.request(`https://api.telegram.org/bot${this.botToken}/sendDocument`, {
+          method: "POST", body: form, redirect: "error", signal: AbortSignal.timeout(120_000),
+        });
+        const result = await response.json() as { ok?: boolean };
+        if (!response.ok || result.ok !== true) throw new Error();
+      } catch {
+        throw new Error("Telegram 오류 보고 전송에 실패했습니다");
+      }
+    }
+  }
 }

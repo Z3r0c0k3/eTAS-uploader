@@ -15,6 +15,7 @@ import type { ServerConfig } from "./config.js";
 import { SecretBox, hashToken } from "./crypto.js";
 import { AppDatabase } from "./database.js";
 import type { AgentPort, DeviceType } from "./domain.js";
+import { TelegramUploadErrorNotifier, type UploadErrorNotifier } from "./telegram.js";
 import { SubmissionWorker } from "./worker.js";
 
 class FakeAgent implements AgentPort {
@@ -780,11 +781,11 @@ test("앱 로그인, 공단 계정 복구와 격리, DTR 접수와 탈퇴", asyn
   assert.equal((await login("driver")).statusCode, 200);
 });
 
-async function usbFixture(context: TestContext, deviceType: DeviceType) {
+async function usbFixture(context: TestContext, deviceType: DeviceType, uploadErrorNotifier?: UploadErrorNotifier) {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "etas-usb-"));
   const config = testConfig(dataDir);
   const agent = new FakeAgent();
-  const app = await buildApp(config, { agent, workerEnabled: false });
+  const app = await buildApp(config, { agent, uploadErrorNotifier, workerEnabled: false });
   context.after(async () => {
     await app.close();
     await rm(dataDir, { recursive: true, force: true });
@@ -832,8 +833,101 @@ async function usbFixture(context: TestContext, deviceType: DeviceType) {
     method: "PUT", url: "/v1/accounts/" + account.json().id, headers: { authorization },
     payload: { alias: "USB", etasUser, etasPassword: "changed", deviceType },
   });
-  return { config, agent, upload, dispatch, changeLogin, uploads: path.join(dataDir, "uploads") };
+  function report(data: Uint8Array, fields: Record<string, string> = {}, bearer = authorization) {
+    const boundary = "----etas-report";
+    return app.inject({
+      method: "POST", url: "/v1/upload-error-reports",
+      headers: { authorization: bearer, "content-type": `multipart/form-data; boundary=${boundary}` },
+      payload: multipart(boundary, [
+        ...Object.entries({
+          consent: "yes", deviceType, mode: "TRANSMIT", status: "503", errorCode: "SERVICE_UNAVAILABLE",
+          failedAt: "2026-12-31T01:02:03.000Z", ...fields,
+        }).map(([name, value]) => ({ name, value })),
+        { name: "file", filename: "personal-filename.zip", value: Buffer.from(data) },
+      ]),
+    });
+  }
+  return { config, agent, upload, dispatch, changeLogin, uploads: path.join(dataDir, "uploads"),
+    report, reports: path.join(dataDir, "report-tmp") };
 }
+
+test("오류 보고는 로그인 세션이 필요하며 개발자 채널 미지정 시 백업을 받지 않는다", async (context) => {
+  const { report, reports } = await usbFixture(context, "ITR_100L");
+  const zip = zipSync({ "a.txt": Buffer.from("record") });
+  assert.equal((await report(zip, {}, "Bearer unknown")).statusCode, 401);
+  const response = await report(zip);
+  assert.equal(response.statusCode, 503);
+  assert.equal(response.json().error.code, "REPORT_UNAVAILABLE");
+  assert.deepEqual(await readdir(reports), []);
+});
+
+test("중복 파일명이 있는 백업과 오류 정보만 고정된 Telegram 채널로 전송 후 임시 파일 삭제", async (context) => {
+  const zip = zipSync({ "1/운행.dtr": Buffer.from("one"), "2/운행.DTR": Buffer.from("two") });
+  let caption = "";
+  let delivered: Buffer | undefined;
+  const notifier = new TelegramUploadErrorNotifier("test-token", "-100123", async (url, init) => {
+    assert.equal(url, "https://api.telegram.org/bottest-token/sendDocument");
+    assert.equal(init?.redirect, "error");
+    assert.ok(init.body instanceof FormData);
+    assert.equal(init.body.get("chat_id"), "-100123");
+    const document = init.body.get("document");
+    assert.ok(document instanceof File);
+    assert.match(document.name, /^report-[0-9a-f-]{36}\.zip$/);
+    delivered = Buffer.from(await document.arrayBuffer());
+    caption = String(init.body.get("caption"));
+    return Response.json({ ok: true });
+  });
+  const { report, reports, uploads, agent } = await usbFixture(context, "ECO_DTG_1000", notifier);
+  const result = await report(zip, { appVersion: "1.2.3" });
+  assert.equal(result.statusCode, 201, result.body);
+  assert.equal(result.json().ok, true);
+  assert.ok(caption.includes(result.json().id));
+  assert.match(caption, /SERVICE_UNAVAILABLE \(HTTP 503\)/);
+  assert.match(caption, /2026-12-31T01:02:03.000Z/);
+  assert.match(caption, /ECO_DTG_1000 · TRANSMIT · 2개/);
+  assert.match(caption, /1\.2\.3/);
+  assert.doesNotMatch(caption, /Bearer|pass|user|personal-filename/);
+  assert.deepEqual(delivered, Buffer.from(zip));
+  assert.deepEqual(await readdir(reports), []);
+  assert.deepEqual(await readdir(uploads), []);
+  assert.equal(agent.submitted.length, 0);
+});
+
+test("동의 거부·채널 변경·민감한 오류 메시지 차단 및 기기별 전송 횟수 제한", async (context) => {
+  let sent = 0;
+  const { report, reports } = await usbFixture(context, "GNC_2000", { async sendReport() { sent++; } });
+  const zip = zipSync({ "MASTER.D20": Buffer.from("record") });
+  const rejected = await report(zip, { consent: "no" });
+  assert.equal(rejected.statusCode, 400);
+  assert.equal(rejected.json().error.code, "REPORT_CONSENT_REQUIRED");
+  assert.equal((await report(zip, { chat_id: "other" })).statusCode, 400);
+  assert.equal((await report(zip, { errorCode: "Bearer secret" })).statusCode, 400);
+  assert.equal((await report(zip)).statusCode, 429);
+  assert.equal(sent, 0);
+  assert.deepEqual(await readdir(reports), []);
+});
+
+test("오류 백업 ZIP의 파일 유형과 경로, 압축 해제 크기 검증 후 실패 시 삭제", async (context) => {
+  let sent = 0;
+  const { report, reports, config } = await usbFixture(context, "ITR_100L", { async sendReport() { sent++; } });
+  const data = Buffer.from("sample");
+  assert.equal((await report(zipSync({ "a.dtr": data }))).statusCode, 400);
+  assert.equal((await report(zipSync({ "../a.txt": data }))).statusCode, 400);
+  assert.equal((await report(zipSync({ "a.txt": new Uint8Array(config.uploadMaxBytes + 1) }))).statusCode, 413);
+  assert.equal(sent, 0);
+  assert.deepEqual(await readdir(reports), []);
+});
+
+test("Telegram 장애 시 성공 응답이나 민감한 오류 내용 없이 백업 삭제", async (context) => {
+  const { report, reports } = await usbFixture(context, "GNC_2000", {
+    async sendReport() { throw new Error("test-bot-token"); },
+  });
+  const response = await report(zipSync({ "MASTER.D20": Buffer.from("sample") }), { status: "0" });
+  assert.equal(response.statusCode, 502);
+  assert.equal(response.json().error.code, "REPORT_DELIVERY_FAILED");
+  assert.doesNotMatch(response.body, /test-bot-token/);
+  assert.deepEqual(await readdir(reports), []);
+});
 
 test("자동 제출 전후에 계정을 변경해도 다른 공단 아이디로 전달하지 않는다", async (context) => {
   const { upload, uploads, changeLogin, agent, dispatch } = await usbFixture(context, "GNC_2000");
