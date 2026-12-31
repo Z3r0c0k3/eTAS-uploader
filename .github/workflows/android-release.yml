@@ -11,9 +11,6 @@ concurrency:
   group: android-release
   cancel-in-progress: false
 
-env:
-  ANDROID_RELEASE_REPOSITORY: ${{ vars.ANDROID_RELEASE_REPOSITORY || github.repository }}
-
 jobs:
   build:
     if: github.event.created && !github.event.deleted
@@ -27,13 +24,8 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Check release tag and target
-        run: |
-          [[ "$ANDROID_RELEASE_REPOSITORY" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_][A-Za-z0-9_.-]{0,99}$ ]] || {
-            echo "::error::ANDROID_RELEASE_REPOSITORY must be a GitHub owner/repo"
-            exit 1
-          }
-          node .github/scripts/android-release.mjs --tag "$GITHUB_REF_NAME"
+      - name: Check release tag
+        run: node .github/scripts/android-release.mjs --tag "$GITHUB_REF_NAME"
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           package_json_file: app/package.json
@@ -105,11 +97,10 @@ jobs:
           path: unsigned
       - name: Check public target and fetch previous Android manifest
         env:
-          GH_TOKEN: ${{ env.ANDROID_RELEASE_REPOSITORY == github.repository && github.token || secrets.ANDROID_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Configure ANDROID_RELEASE_TOKEN for a separate release repository}"
-          repo="repos/$ANDROID_RELEASE_REPOSITORY"
+          repo="repos/$GITHUB_REPOSITORY"
           [[ "$(gh api "$repo" --jq .visibility)" == public ]] || {
             echo "::error::Android updates require a public release repository"
             exit 1
@@ -163,15 +154,10 @@ jobs:
             --apk eTAS-uploader.apk --output android-update.json
       - name: Publish both assets together
         env:
-          GH_TOKEN: ${{ env.ANDROID_RELEASE_REPOSITORY == github.repository && github.token || secrets.ANDROID_RELEASE_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          : "${GH_TOKEN:?Configure ANDROID_RELEASE_TOKEN for a separate release repository}"
-          args=()
-          if [[ "${ANDROID_RELEASE_REPOSITORY,,}" == "${GITHUB_REPOSITORY,,}" ]]; then
-            args+=(--verify-tag)
-          fi
           # gh uploads both files to a draft before making the release public.
           gh release create "$GITHUB_REF_NAME" eTAS-uploader.apk android-update.json \
-            --repo "$ANDROID_RELEASE_REPOSITORY" "${args[@]}" --latest \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
             --title "eTAS Android $GITHUB_REF_NAME" --notes "eTAS Android $GITHUB_REF_NAME"

@@ -26,6 +26,12 @@
 
 새 작업은 HTTP 202로 응답하고 같은 키와 같은 입력을 다시 접수하면 기존 작업을 반환합니다. `GET /v1/submissions`와 `GET /v1/submissions/:id`에서 작업 정보를 조회할 수 있습니다. 기존 ITR 분할 전송 방식은 `/v1/itr-batches`에 남아 있습니다.
 
+## 업로드 오류 보고
+
+로그인한 사용자가 오류 보고에 별도 동의하면 앱이 `POST /v1/upload-error-reports`로 해당 시도의 백업을 보냅니다. 최신 개인정보·위치정보 동의와 Bearer 세션이 필요합니다. `multipart/form-data`에 `consent=yes`, `deviceType`, `mode`, `errorCode`, `status`, `failedAt`, 선택 항목 `appVersion`을 넣고 마지막에 `file`로 ZIP 한 개를 첨부합니다.
+
+서버는 ZIP을 검증하고 [서버에서 지정한 Telegram 수신처](09-Deployment-and-Operations.md)에 모든 문서를 보낸 뒤 HTTP 201과 보고 ID를 반환합니다. 제출 작업과 공단 전송은 실행하지 않습니다. 요청이 너무 많으면 HTTP 429, 수신처 미설정 시 503, Telegram 전송 실패 시 502를 반환합니다.
+
 ## 처리 알림과 내역
 
 - `PUT /v1/notifications/device`에서 현재 로그인에 FCM 토큰을 연결하고 `DELETE`로 해제합니다.

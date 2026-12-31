@@ -1,23 +1,18 @@
 # GitHub Releases로 Android 앱 업데이트하기
 
-앱 ID는 `kr.zerocoke.etasuploader`다. [워크플로](../.github/workflows/android-release.yml)는 `v1.2.1` 형태의 새 태그를 푸시하면 테스트와 빌드, 서명, 공개 릴리스 생성을 순서대로 실행한다. 앱에는 GitHub 인증 정보가 들어가지 않는다.
+앱 ID는 `kr.zerocoke.etasuploader`다. [워크플로](../.github/workflows/android-release.yml)는 `vX.Y.Z` 형태의 새 태그를 푸시하면 테스트와 빌드, 서명, 공개 릴리스 생성을 순서대로 실행한다. 앱에는 GitHub 인증 정보가 들어가지 않는다.
 
-## 배포 저장소 정하기
+## 공개 저장소에서 빌드와 배포
 
-기본 배포처는 [Z3r0c0k3/eTAS-uploader](https://github.com/Z3r0c0k3/eTAS-uploader/releases)다. 이 저장소에서 빌드와 배포를 함께 진행하면 별도 GitHub 토큰을 등록할 필요가 없다.
+소스 관리, Actions 빌드와 [릴리스](https://github.com/Z3r0c0k3/eTAS-uploader/releases)는 모두 [Z3r0c0k3/eTAS-uploader](https://github.com/Z3r0c0k3/eTAS-uploader)에서 진행한다. 워크플로는 현재 저장소의 태그를 확인하고 기본 `GITHUB_TOKEN`으로 같은 저장소에만 배포한다. Android 앱도 빌드한 저장소에서 업데이트를 확인한다.
 
-| 구성 | 소스 저장소의 Actions 설정 |
-|---|---|
-| 현재 공개 저장소에서 배포 | `ANDROID_RELEASE_REPOSITORY`와 `ANDROID_RELEASE_TOKEN`을 생략한다. 워크플로가 현재 저장소와 기본 `GITHUB_TOKEN`을 사용한다. |
-| 별도의 공개 저장소에서 배포 | README로 초기화한 공개 저장소를 준비한다. Variables에 `ANDROID_RELEASE_REPOSITORY`를 `소유자/저장소` 형태로 등록한다. Secrets에 해당 저장소만 Contents 읽기·쓰기가 가능한 fine-grained token을 `ANDROID_RELEASE_TOKEN`으로 등록한다. |
-
-앱은 빌드 시 지정한 저장소만 조회한다. 별도 저장소나 포크로 배포할 때는 첫 APK부터 대상 이름을 고정한다. 로컬 빌드에서 `ANDROID_RELEASE_REPOSITORY` 환경 변수를 생략하면 `Z3r0c0k3/eTAS-uploader`가 사용된다. 워크플로는 비공개 저장소로의 게시를 중단한다.
+릴리스를 준비하기 전에 `origin`이 위 공개 저장소를 가리키는지 확인하고 `main`에서 `git pull --ff-only origin main`을 실행한다.
 
 [Firebase 결과 알림](10-result-notifications.md)을 사용할 때는 Android 설정 파일도 빌드 전에 등록한다. 설정이 없으면 백그라운드 조회 방식으로 알림을 제공한다.
 
 ## 최초 한 번 준비할 서명 키
 
-이미 배포한 앱을 업데이트할 때는 같은 키로 서명한다. 서명이 다르면 앱을 덮어쓸 수 없다. 앱을 지우면 로그인 정보와 USB 폴더 권한이 사라지므로 먼저 앱 ID와 재로그인 방법을 확인한다.
+이미 배포한 앱을 업데이트할 때는 같은 키로 서명한다. 서명이 다르면 앱을 덮어쓸 수 없다. 앱을 지우면 로그인 정보, USB 폴더 권한과 임시 백업이 사라지므로 필요한 [백업 사본](../app/README.md)을 먼저 저장하고 앱 ID와 재로그인 방법을 확인한다.
 
 처음 배포하고 기존 키가 없을 때만 다음 예시를 사용한다. 개인 키와 비밀번호는 소스 저장소 밖에 생성하고 각각 안전한 곳에 백업한다. `keytool`은 JDK 21에 포함된다.
 
@@ -40,12 +35,12 @@ gh secret set ANDROID_KEY_PASSWORD
 
 ## 태그 하나로 배포하기
 
-1. [app/package.json](../app/package.json)의 `version`과 `androidVersionCode`를 함께 올린다. 예를 들어 `1.2.1`과 `4` 다음 릴리스에는 `1.2.2`와 `5`를 사용한다. 앱은 숫자 코드로 새 버전을 판단한다.
-2. 앱과 워크플로가 들어간 커밋을 검토하고 소스 저장소에 푸시한다. 해당 커밋에서 아래처럼 태그를 만든다.
+1. [app/package.json](../app/package.json)의 `version`과 `androidVersionCode`를 함께 올린다. 앱은 숫자 코드로 새 버전을 판단한다.
+2. 앱과 워크플로가 들어간 커밋을 검토하고 공개 저장소의 `main`에 반영한다. 해당 커밋에서 앱 버전에 맞는 새 태그를 만든다.
 
 ```sh
-git tag v1.2.1
-git push origin v1.2.1
+version=$(node -p "require('./app/package.json').version") &&
+git tag "v$version" && git push origin "refs/tags/v$version"
 ```
 
 3. **Actions → Android release**에서 성공을 확인한다. [검증 스크립트](../.github/scripts/android-release.mjs)는 태그, 패키지명, 디버그 여부와 버전을 확인한다. 이전 정식 릴리스에 버전 정보가 있으면 더 큰 `androidVersionCode`를 요구한다. 같은 태그의 릴리스나 초안이 존재하면 덮어쓰지 않는다.
