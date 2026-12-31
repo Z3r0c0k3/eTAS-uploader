@@ -104,6 +104,16 @@ public class RecordZipTest {
     }
 
     @Test
+    public void cancelledExportStopsWritingEvenWhenMoreDataIsAvailable() {
+        ByteArrayOutputStream output = new ByteArrayOutputStream();
+        assertThrows(java.io.InterruptedIOException.class, () -> RecordZip.copy(
+            new ByteArrayInputStream(new byte[10]), output, RecordZip.sha256(), new byte[4], 10,
+            () -> output.size() == 0
+        ));
+        assertEquals(4, output.size());
+    }
+
+    @Test
     public void failsBeforeExceedingTotalInputLimit() {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         assertThrows(IOException.class, () -> RecordZip.copy(

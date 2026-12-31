@@ -1,5 +1,5 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { clearSettings, loadSettings, saveSettings } from "./storage";
+import { clearSettings, loadSettings, saveSettings, updatePreferences } from "./storage";
 
 const store = vi.hoisted(() => ({
   read: vi.fn(), save: vi.fn(), remove: vi.fn(),
@@ -14,10 +14,16 @@ vi.mock("./secure-token", () => ({
 
 const settings = {
   serverUrl: "https://etas.example", deviceName: "driver", token: "token",
-  defaultAccountId: "account", transmitEnabled: false,
+  defaultAccountId: "account", transmitEnabled: false, autoCleanUsb: true,
 };
 
 beforeEach(() => vi.resetAllMocks());
+
+it("자동 초기화를 끌 때 보안 저장소의 로그인 토큰은 다시 쓰지 않는다", async () => {
+  await updatePreferences({ ...settings, autoCleanUsb: false });
+  expect(store.setToken).not.toHaveBeenCalled();
+  expect(JSON.parse(store.save.mock.calls[0][0].value).autoCleanUsb).toBe(false);
+});
 
 it("설정에는 허용한 항목만 저장하고 로그인 토큰은 별도 저장소에서 읽는다", async () => {
   const input = { ...settings, password: "ignored", etasPassword: "ignored" };
@@ -25,11 +31,17 @@ it("설정에는 허용한 항목만 저장하고 로그인 토큰은 별도 저
   expect(store.setToken).toHaveBeenCalledWith(settings.token);
   const { value } = store.save.mock.calls[0][0];
   expect(JSON.parse(value)).toEqual({
-    serverUrl: settings.serverUrl, deviceName: "driver", defaultAccountId: "account", transmitEnabled: false,
+    serverUrl: settings.serverUrl, deviceName: "driver", defaultAccountId: "account", transmitEnabled: false, autoCleanUsb: true,
   });
   store.read.mockResolvedValueOnce({ value });
   store.getToken.mockResolvedValueOnce(settings.token);
   expect(await loadSettings()).toEqual(settings);
+});
+
+it.each([undefined, "true", "false", 1, null])("이전 설정이나 잘못된 값(%s)은 USB 자동 초기화를 켜지 않는다", async value => {
+  store.read.mockResolvedValueOnce({ value: JSON.stringify({ ...settings, token: undefined, autoCleanUsb: value }) });
+  store.getToken.mockResolvedValueOnce(settings.token);
+  expect((await loadSettings())?.autoCleanUsb).toBe(false);
 });
 
 it("늦게 끝난 전송 설정 저장이 로그아웃한 토큰을 되살리지 않는다", async () => {

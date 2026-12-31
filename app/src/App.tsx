@@ -4,24 +4,31 @@ import packageMetadata from "../package.json";
 
 import {
   ApiError, acceptCurrentPrivacy, checkServer, createAccount, deleteDeviceData, getPrivacyConfig,
-  getPrivacyStatus, listAccounts, login, logout, normalizeServerUrl, updateAccount,
+  getPrivacyStatus, listAccounts, login, logout, normalizeServerUrl, sendUploadErrorReport, updateAccount,
 } from "./api";
 import { adSlotConfig } from "./ads";
 import { UpdatePanel, useAppUpdate } from "./AppUpdate";
+import { clearBackups, openBackup } from "./backup";
 import { candidatesFrom, candidatesFromNativeItr, takeSelectedFiles } from "./files";
 import {
   isAndroid, ItrFolderPicker, releaseNativeCandidateSessions, selectNativeItrFolder, usesNativeItrFolderPicker,
 } from "./native-itr-folder";
-import { clearSettings, loadSettings, saveSettings } from "./storage";
+import { clearSettings, loadSettings, saveSettings, updatePreferences } from "./storage";
 import type { Account, AppSettings, FileCandidate } from "./types";
 import { HistoryScreen } from "./HistoryScreen";
 import { NotificationControls, resetNotifications, useResultNotifications } from "./ResultNotifications";
-import { uploadRecords } from "./upload";
+import { UploadFailure, uploadRecords } from "./upload";
+import { BackupExport, ErrorReportAction, UsbPrompt, type UsbChoice, type UsbQuestion } from "./UploadActions";
 
 type Tab = "submit" | "history" | "settings";
 
 export default function App() {
-  const [settings, setSettings] = useState<AppSettings | null>(null);
+  const [settings, renderSettings] = useState<AppSettings | null>(null);
+  const currentSettings = useRef<AppSettings | null>(null);
+  const setSettings = useCallback((next: AppSettings | null) => {
+    currentSettings.current = next;
+    renderSettings(next);
+  }, []);
   const [booting, setBooting] = useState(true);
   const [privacyCurrent, setPrivacyCurrent] = useState<boolean | null>(null);
   const [tab, setTab] = useState<Tab>("submit");
@@ -31,6 +38,9 @@ export default function App() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [progress, setProgress] = useState("");
+  const [usbQuestion, setUsbQuestion] = useState<UsbQuestion | null>(null);
+  const [storageHelp, setStorageHelp] = useState(false);
+  const [failedUpload, setFailedUpload] = useState<UploadFailure | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
   const activeImport = useRef<AbortController | null>(null);
@@ -43,10 +53,8 @@ export default function App() {
   const isGnc = activeAccount?.deviceType === "GNC_2000";
   const nativeItrPicker = isItr && usesNativeItrFolderPicker();
 
-  const sessionToken = useRef<string | null>(null);
-
   const clearSession = useCallback(async (reason = "", revoke?: Promise<void>) => {
-    sessionToken.current = null;
+    setSettings(null);
     if (activeImport.current) {
       activeImport.current.abort();
       activeImport.current = null;
@@ -54,34 +62,41 @@ export default function App() {
     }
     pendingUsb.current = false;
     setBooting(true);
-    setSettings(null);
     setAccounts([]);
     setSelectedId(null);
     setLastUpload(null);
+    setUsbQuestion(null);
+    setStorageHelp(false);
+    setFailedUpload(null);
     setPrivacyCurrent(null);
     setTab("submit");
     setNotice("");
     setProgress("");
     // Always remove local credentials, even when the network or one native store fails.
-    const [local, usb, server, notifications] = await Promise.allSettled([
+    const [local, usb, server, notifications, backups] = await Promise.allSettled([
       clearSettings(),
       isAndroid ? ItrFolderPicker.resetUsbFolders() : undefined,
       revoke,
       resetNotifications(),
+      clearBackups(),
     ]);
     const messages = [reason];
+    if (backups.status === "rejected") messages.push("운행기록 백업을 지우지 못했어요. 기기 설정에서 앱 데이터를 삭제해주세요.");
     if (local.status === "rejected" || usb.status === "rejected" || notifications.status === "rejected") {
       messages.push("휴대폰의 로그인 정보, USB 권한이나 알림을 모두 지우지 못했어요. 기기 설정에서 앱 데이터를 삭제해주세요.");
     }
     if (server.status === "rejected" && !(server.reason instanceof ApiError && server.reason.status === 401)) {
       messages.push("휴대폰에서 로그아웃했지만 서버 연결에 실패했어요. 다시 로그인하면 이전 세션이 종료됩니다.");
     }
-    setError(messages.filter(Boolean).join("\n"));
+    const message = messages.filter(Boolean).join("\n");
+    setError(message);
     setBooting(false);
-  }, []);
+    return message;
+  }, [setSettings]);
 
   const handleSessionError = useCallback(async (current: AppSettings, caught: unknown) => {
-    if (sessionToken.current !== current.token) return;
+    if (currentSettings.current?.token !== current.token) return;
+    if (caught instanceof UploadFailure) caught = caught.cause;
     if (caught instanceof ApiError) {
       if (caught.status === 401 || caught.code === "DEVICE_DISABLED" || caught.code === "INVALID_SERVER_URL") {
         await clearSession(caught.status === 401 ? "로그인이 만료됐어요. 다시 로그인해주세요." : messageOf(caught));
@@ -97,7 +112,7 @@ export default function App() {
   }, [clearSession]);
 
   const openHistory = useCallback((id: string | null) => {
-    if (!sessionToken.current) return;
+    if (!currentSettings.current?.token) return;
     setSelectedId(id);
     setNotice("");
     setLastUpload(null);
@@ -116,19 +131,19 @@ export default function App() {
     try {
       if (!signedIn) {
         const privacy = await getPrivacyStatus(current.serverUrl, current.token);
-        if (sessionToken.current !== current.token) return;
+        if (currentSettings.current?.token !== current.token) return;
         if (!privacy.current) {
           setPrivacyCurrent(false);
           return;
         }
       }
       const next = await listAccounts(current.serverUrl, current.token);
-      if (sessionToken.current !== current.token) return;
+      if (currentSettings.current?.token !== current.token) return;
       const defaultAccountId = next[0]?.id ?? "";
       if (current.defaultAccountId !== defaultAccountId) {
         const updated = { ...current, defaultAccountId };
-        await saveSettings(updated);
-        if (sessionToken.current !== current.token) return;
+        await updatePreferences(updated);
+        if (currentSettings.current?.token !== current.token) return;
         setSettings(updated);
       }
       justConnected.current = next.length > 0;
@@ -147,7 +162,6 @@ export default function App() {
     let stopped = false;
     void loadSettings().then(async saved => {
       if (stopped) return;
-      sessionToken.current = saved?.token ?? null;
       setSettings(saved);
       if (saved) await connect(saved);
       if (!stopped) setBooting(false);
@@ -178,10 +192,56 @@ export default function App() {
     }
   }
 
+  const finishUsb = useCallback(async (
+    current: AppSettings, records: FileCandidate[], receipt: string, signal: AbortSignal,
+  ) => {
+    const choice = current.autoCleanUsb && currentSettings.current?.autoCleanUsb ? "once" : await new Promise<UsbChoice>(resolve => {
+      const cancel = () => resolve("keep");
+      signal.addEventListener("abort", cancel, { once: true });
+      setUsbQuestion({ receipt, count: records.length, choose: answer => {
+        signal.removeEventListener("abort", cancel);
+        resolve(answer);
+      } });
+    });
+    setUsbQuestion(null);
+    if (signal.aborted) return;
+    if (choice === "keep") {
+      setNotice(receipt + "\nUSB 원본은 그대로 두었습니다.");
+      setStorageHelp(true);
+      return;
+    }
+    setProgress("USB 운행기록을 확인하고 안전 제거하고 있어요");
+    try {
+      const result = await ItrFolderPicker.finishUsb({
+        sessionId: records[0].native!.sessionId,
+        fileIds: records.map(record => record.native!.fileId),
+      });
+      if (signal.aborted) return;
+      setNotice(receipt + "\nUSB에서 운행기록 " + result.deletedCount + "개를 삭제했습니다."
+        + (result.ejected ? " 안전 제거가 끝나 USB를 빼셔도 됩니다." : ""));
+      setStorageHelp(!result.ejected);
+      if (choice === "always") {
+        const updated = { ...current, autoCleanUsb: true };
+        try {
+          await updatePreferences(updated);
+          if (!signal.aborted) setSettings(updated);
+        } catch {
+          if (!signal.aborted) setError("자동 초기화 설정을 저장하지 못했습니다. 다음에 다시 물어볼게요.");
+        }
+      }
+    } catch (caught) {
+      // Cleanup failure must never offer to resubmit an accepted upload.
+      if (signal.aborted) return;
+      setNotice(receipt);
+      setError(messageOf(caught));
+      setStorageHelp(true);
+    }
+  }, []);
+
   // A cold-start USB intent stays on the native side until consent and the account are ready.
   // A second attach while importing is drained only after the current session has been released.
-  const runImport = useCallback(async (source: "usb" | "folder" | File[], freshlyConnected = false) => {
-    if (!settings || sessionToken.current !== settings.token || !activeAccount || !privacyCurrent) return;
+  const runImport = useCallback(async (source: "usb" | "folder" | "files" | File[], freshlyConnected = false) => {
+    if (!settings || currentSettings.current?.token !== settings.token || !activeAccount || !privacyCurrent) return;
     if (busy.current) {
       if (source === "usb") pendingUsb.current = true;
       return;
@@ -191,6 +251,7 @@ export default function App() {
     activeImport.current = controller;
     const { signal } = controller;
     let records: FileCandidate[] = [];
+    let canClean = false;
     const accepted = new Set<string>();
     try {
       setLastUpload(null);
@@ -199,7 +260,7 @@ export default function App() {
         // A session can expire while the app stays open. Keep the attach pending until consent is current.
         if (!freshlyConnected) {
           const privacy = await getPrivacyStatus(settings.serverUrl, settings.token, signal);
-          if (signal.aborted || sessionToken.current !== settings.token) return;
+          if (signal.aborted || currentSettings.current?.token !== settings.token) return;
           if (!privacy.current) {
             setPrivacyCurrent(false);
             return;
@@ -211,33 +272,47 @@ export default function App() {
         });
         if (!selection.attached || selection.cancelled) return;
         records = candidatesFromNativeItr(selection, activeAccount.deviceType);
-      } else if (source === "folder") {
-        const selection = await selectNativeItrFolder();
+        canClean = selection.usbCleanupAvailable === true;
+      } else if (source === "folder" || source === "files") {
+        const selection = source === "folder"
+          ? await selectNativeItrFolder(activeAccount.deviceType)
+          : await ItrFolderPicker.selectFiles({ deviceType: activeAccount.deviceType });
         if (selection.cancelled) return;
-        records = candidatesFromNativeItr(selection);
+        records = candidatesFromNativeItr(selection, activeAccount.deviceType);
+        canClean = source === "folder" && selection.usbCleanupAvailable === true;
       } else {
         records = candidatesFrom(source, activeAccount.deviceType);
       }
       // A picker or cached folder read may complete after another request has revoked this login.
-      if (signal.aborted || sessionToken.current !== settings.token) return;
+      if (signal.aborted || currentSettings.current?.token !== settings.token) return;
       setTab("submit");
       setNotice("");
       setError("");
+      setStorageHelp(false);
+      setFailedUpload(null);
       await uploadRecords(settings, activeAccount, records, setProgress, receipt => {
-        if (signal.aborted || sessionToken.current !== settings.token) return;
+        if (signal.aborted || currentSettings.current?.token !== settings.token) return;
         accepted.add(receipt.id);
         if (settings.transmitEnabled) notifications.watch(receipt.id);
       }, signal);
-      if (signal.aborted || sessionToken.current !== settings.token) return;
-      setNotice(settings.transmitEnabled
+      if (signal.aborted || currentSettings.current?.token !== settings.token) return;
+      const receipt = settings.transmitEnabled
         ? "운행기록이 업로드 되었어요."
-        : "검사 요청을 접수했어요. 공단 전송은 꺼져 있어요.");
+        : "검사 요청을 접수했어요. 공단 전송은 꺼져 있어요.";
+      if (isAndroid && canClean && accepted.size) {
+        await finishUsb(settings, records, receipt, signal);
+      } else {
+        const folder = isAndroid && (source === "usb" || source === "folder");
+        setNotice(receipt + (folder ? "\n쓰기 가능한 USB 폴더를 확인할 수 없어 원본을 유지했습니다." : ""));
+        setStorageHelp(folder);
+      }
     } catch (caught) {
-      if (signal.aborted) return;
-      if (sessionToken.current === settings.token) setTab("submit");
+      if (signal.aborted || currentSettings.current?.token !== settings.token) return;
+      setTab("submit");
+      setFailedUpload(caught instanceof UploadFailure ? caught : null);
       await handleSessionError(settings, caught);
     } finally {
-      if (accepted.size && sessionToken.current === settings.token) setLastUpload({ ids: [...accepted], transmit: settings.transmitEnabled });
+      if (accepted.size && currentSettings.current?.token === settings.token) setLastUpload({ ids: [...accepted], transmit: settings.transmitEnabled });
       await releaseNativeCandidateSessions(records);
       if (activeImport.current === controller) {
         activeImport.current = null;
@@ -245,7 +320,47 @@ export default function App() {
         setProgress("");
       }
     }
-  }, [settings, activeAccount, privacyCurrent, finishOperation, handleSessionError, notifications.watch]);
+  }, [settings, activeAccount, privacyCurrent, finishOperation, finishUsb, handleSessionError, notifications.watch]);
+
+  async function runBackupAction(message: string, action: (signal: AbortSignal) => Promise<void>) {
+    if (!settings || !privacyCurrent || busy.current || currentSettings.current?.token !== settings.token) return;
+    busy.current = true;
+    const controller = new AbortController();
+    activeImport.current = controller;
+    setProgress(message);
+    setError("");
+    setNotice("");
+    try {
+      await action(controller.signal);
+    } catch (caught) {
+      if (!controller.signal.aborted) await handleSessionError(settings, caught);
+    } finally {
+      if (activeImport.current === controller) {
+        activeImport.current = null;
+        finishOperation();
+        setProgress("");
+      }
+    }
+  }
+
+  function sendReport() {
+    if (!settings || !failedUpload) return;
+    void runBackupAction("개발자에게 운행기록 백업과 오류를 보내고 있어요", async signal => {
+      const file = await openBackup(failedUpload.backup, signal);
+      if (signal.aborted) return;
+      await sendUploadErrorReport(settings.serverUrl, settings.token, failedUpload.info, file, signal);
+      if (signal.aborted) return;
+      setFailedUpload(null);
+      setNotice("개발자에게 오류를 보냈습니다. 운행기록을 다시 제출하지는 않았습니다.");
+    });
+  }
+
+  function exportBackup(backupId: string) {
+    void runBackupAction("백업 ZIP 사본을 저장하고 있어요", async signal => {
+      const { saved } = await ItrFolderPicker.exportBackup({ backupId });
+      if (!signal.aborted && saved) setNotice("선택한 위치에 백업 ZIP 사본을 저장했습니다.");
+    });
+  }
 
   useEffect(() => {
     if (!isAndroid || booting || !settings || !privacyCurrent || !activeAccount) return;
@@ -266,13 +381,14 @@ export default function App() {
 
   async function handleLogin(next: AppSettings) {
     try {
+      // A previous logout may have lost its credentials before clearing the device archive.
+      await clearBackups();
       await resetNotifications().catch(() => undefined);
       await saveSettings(next);
     } catch {
-      await clearSession("로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해주세요.", logout(next.serverUrl, next.token));
-      return;
+      const reason = await clearSession("로그인 정보를 안전하게 저장하지 못했어요. 다시 시도해주세요.", logout(next.serverUrl, next.token));
+      throw new Error(reason);
     }
-    sessionToken.current = next.token;
     setSettings(next);
     setTab("submit");
     setBooting(true);
@@ -281,21 +397,33 @@ export default function App() {
   }
 
   async function updateSettings(patch: Partial<AppSettings>) {
-    if (!settings || sessionToken.current !== settings.token) return;
-    const updated = { ...settings, ...patch };
-    await saveSettings(updated);
-    if (sessionToken.current !== settings.token) return;
-    setSettings(updated);
-    setNotice("");
-    setLastUpload(null);
-    if (patch.transmitEnabled && !settings.transmitEnabled) notifications.firstTransmit();
+    const current = currentSettings.current;
+    if (!current || current.token !== settings?.token || busy.current) return;
+    busy.current = true;
+    const updated = { ...current, ...patch };
+    if (patch.autoCleanUsb === false) setSettings(updated);
+    try {
+      await updatePreferences(updated);
+      if (currentSettings.current?.token !== settings.token) return;
+      setSettings(updated);
+      setNotice("");
+      setLastUpload(null);
+      if (patch.transmitEnabled && !current.transmitEnabled) notifications.firstTransmit();
+    } catch (caught) {
+      if (patch.autoCleanUsb === false) {
+        throw new Error("이번 실행에서는 자동 초기화를 껐지만 설정을 저장하지 못했어요. 다음에 앱을 열 때는 USB를 연결하기 전에 설정을 다시 확인해주세요.");
+      }
+      throw caught;
+    } finally {
+      finishOperation();
+    }
   }
 
   async function resetDevice(erase = false) {
-    if (!settings || busy.current || sessionToken.current !== settings.token) return;
+    if (!settings || busy.current || currentSettings.current?.token !== settings.token) return;
     const prompt = erase
-      ? "앱 계정과 서버에 저장한 공단 계정, 제출 이력과 원본을 모두 삭제할까요? 복구할 수 없으며 이미 공단에 보낸 자료는 남습니다."
-      : "이 휴대폰에서 로그아웃할까요? USB 폴더 권한과 전송 설정은 초기화되고, 서버의 공단 계정과 제출 이력은 유지됩니다.";
+      ? "기기 백업과 앱 계정, 서버에 저장한 공단 계정, 제출 이력과 원본을 모두 삭제할까요? 복구할 수 없으며 이미 공단에 보낸 자료는 남습니다."
+      : "이 휴대폰에서 로그아웃할까요? 기기 백업을 삭제하고 USB 폴더 권한과 전송 설정을 초기화합니다. 서버의 공단 계정과 제출 이력은 유지됩니다.";
     if (!window.confirm(prompt)) return;
     busy.current = true;
     try {
@@ -345,19 +473,26 @@ export default function App() {
           <div className="receipt-links">
             <p>{error
               ? "접수 내역 " + lastUpload.ids.length + "건이 있어요. 다시 보내기 전에 처리 상태를 확인해주세요."
-              : "이제 USB를 빼셔도 됩니다. 최종 " + (lastUpload.transmit ? "공단 전송" : "검사") + " 결과는 내역에서 확인하세요."}</p>
+              : "최종 " + (lastUpload.transmit ? "공단 전송" : "검사") + " 결과는 내역에서 확인하세요."}</p>
             <button className="text-button" onClick={() => openHistory(lastUpload.ids.length === 1 ? lastUpload.ids[0] : null)}>업로드 내역 보기 ›</button>
             {isAndroid && lastUpload.transmit && notifications.status !== "enabled" &&
               <NotificationControls notifications={notifications} />}
           </div>
         )}
         {!progress && updatePanel}
-        {progress ? (
+        {usbQuestion ? <UsbPrompt question={usbQuestion} /> : progress ? (
           <section className="screen" role="status">
             <EmptyState icon="↑" title={progress} description="완료 안내가 나올 때까지 앱을 열어 두고 USB를 빼지 마세요." />
           </section>
         ) : tab === "submit" ? (
           <section className="screen submit-screen">
+            {storageHelp && <div className="storage-help">
+              <p>USB를 사용했다면 빼기 전에 Android 알림이나 저장소 설정에서 ‘마운트 해제’를 눌러주세요.</p>
+              <button className="secondary-button" onClick={() => void ItrFolderPicker.openStorageSettings()
+                .catch(caught => setError(messageOf(caught)))}>저장소 설정 열기</button>
+            </div>}
+            {failedUpload && <ErrorReportAction failure={failedUpload} onSend={sendReport}
+              onCancel={() => setFailedUpload(null)} />}
             {privacyCurrent === null ? (
               <EmptyState icon="!" title="서버 연결을 확인해주세요" description="연결되면 USB에서 운행기록을 불러옵니다.">
                 <button className="primary-button" onClick={() => void connect(settings)}>다시 연결</button>
@@ -371,17 +506,20 @@ export default function App() {
                 <div className={`mode-note ${settings.transmitEnabled ? "transmit" : "validate"}`}>
                   <span>{activeAccount.alias} · {modeLabel}</span>
                   {settings.transmitEnabled ? "서버 접수 후 공단에 자동 제출합니다." : "공단에 제출하려면 설정에서 ‘공단 전송 사용’을 켜세요."}
+                  {isAndroid && settings.autoCleanUsb && <strong className="warning-copy">USB 자동 초기화가 켜져 있어요. 서버 접수 후 USB에서 해당 원본을 삭제합니다.</strong>}
                 </div>
                 <EmptyState icon="↑"
                   title={isAndroid ? "운행기록 USB를 꽂아주세요" : (isItr ? "DATA 폴더를" : inputLabel + "을") + " 선택해주세요"}
                   description={isAndroid
                     ? `처음 연결할 때 USB의 ${isItr ? "DATA 폴더" : inputLabel + "이 있는 폴더"} 접근을 허용하세요. 이후 연결하면 자동으로 보냅니다.`
-                    : "선택하면 바로 보냅니다. 완료 안내가 나올 때까지 저장장치를 연결해 두세요."}
+                    : "선택한 기록을 기기에 백업한 후 바로 보냅니다. 완료 안내가 나올 때까지 저장장치를 연결해 두세요."}
                 >
                   <button className={isAndroid ? "secondary-button" : "primary-button"} onClick={() => {
                     if (nativeItrPicker) void runImport("folder");
+                    else if (isAndroid) void runImport("files");
                     else fileInput.current?.click();
                   }}>{inputLabel} 직접 선택해 보내기</button>
+                  {isAndroid && !isItr && <button className="text-button" onClick={() => void runImport("folder")}>USB 폴더 선택해 보내기</button>}
                 </EmptyState>
                 <input ref={fileInput} className="visually-hidden" type="file" multiple
                   {...(isItr && !nativeItrPicker ? { webkitdirectory: "", directory: "" } : {})}
@@ -402,11 +540,13 @@ export default function App() {
           />
         ) : (
           <SettingsScreen notifications={notifications}
-            settings={settings} accounts={accounts} onSettings={updateSettings}
+            settings={settings} accounts={accounts} onSettings={updateSettings} onExport={exportBackup}
             onAccount={async account => {
-              await updateSettings({ defaultAccountId: account.id });
-              if (sessionToken.current !== settings.token) return;
+              if (currentSettings.current?.defaultAccountId !== account.id) await updateSettings({ defaultAccountId: account.id });
+              if (currentSettings.current?.token !== settings.token) return;
               setAccounts([account]);
+              setFailedUpload(null);
+              setStorageHelp(false);
               setLastUpload(null);
               setNotice("공단 계정을 저장했습니다.");
               setTab("submit");
@@ -591,11 +731,12 @@ function PrivacyRenewal({ settings, onAccepted, onError, onLogout, error, childr
   );
 }
 
-function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, onReset, onErase, notifications }: {
+function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, onExport, onReset, onErase, notifications }: {
   notifications: ReturnType<typeof useResultNotifications>;
   settings: AppSettings;
   accounts: Account[];
   onSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onExport: (backupId: string) => void;
   onAccount: (account: Account) => Promise<void>;
   onError: (error: unknown) => void;
   onReset: () => void;
@@ -654,12 +795,22 @@ function SettingsScreen({ settings, accounts, onSettings, onAccount, onError, on
         {isAndroid && <NotificationControls notifications={notifications} />}
       </div>
 
-      {isAndroid && <div className="setting-card">
-        <h2>USB 폴더 접근</h2>
-        <button className="secondary-button" onClick={() => void ItrFolderPicker.resetUsbFolders()
-          .then(() => setResetFolders(true)).catch(onError)}>저장한 폴더 권한 해제</button>
-        <p className="privacy-copy" role="status">{resetFolders ? "다음 USB 연결 때 폴더를 다시 선택해주세요." : "허용한 USB 폴더의 운행기록을 연결할 때마다 자동으로 보냅니다."}</p>
-      </div>}
+      <div className="setting-card">
+        <h2>운행기록 백업{isAndroid && " 및 USB"}</h2>
+        <p className="privacy-copy">전송 직전에 기기에 임시 백업합니다. 이전 달의 백업은 새 백업을 만들 때 삭제하고, 로그아웃하거나 로그인이 만료되면 모두 삭제합니다.</p>
+        {isAndroid && <>
+          <BackupExport onExport={onExport} onError={onError} />
+          <label className="toggle-row usb-toggle">
+            <span className="toggle-copy"><strong>항상 초기화 및 안전 제거하기</strong><small>검사 전용을 포함해 서버에 접수된 운행기록만 USB에서 삭제하고 안전 제거를 요청합니다. 끄면 매번 물어봅니다.</small></span>
+            <input className="toggle-input" type="checkbox" role="switch" checked={settings.autoCleanUsb === true}
+              onChange={event => void onSettings({ autoCleanUsb: event.target.checked }).catch(onError)} />
+            <span className="toggle-control" aria-hidden="true" />
+          </label>
+          <button className="secondary-button" onClick={() => void ItrFolderPicker.resetUsbFolders()
+            .then(() => setResetFolders(true)).catch(onError)}>저장한 폴더 권한 해제</button>
+          <p className="privacy-copy" role="status">{resetFolders ? "다음 USB 연결 때 폴더를 다시 선택해주세요." : "허용한 USB 폴더의 운행기록을 연결할 때마다 자동으로 보냅니다."}</p>
+        </>}
+      </div>
 
       <div className="privacy-links">
         <button onClick={() => void openPublicPage(settings.serverUrl, "/privacy?source=app").catch(onError)}>개인정보처리방침 ↗</button>

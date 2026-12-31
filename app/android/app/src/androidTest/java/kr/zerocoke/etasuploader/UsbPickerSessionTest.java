@@ -1,5 +1,6 @@
 package kr.zerocoke.etasuploader;
 
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import android.app.Activity;
@@ -35,12 +36,19 @@ public class UsbPickerSessionTest {
         }
     }
 
-    @Test public void folderResultAfterResetIsCancelledBeforeReadingTheTree() throws Exception {
+    private static void reset(ItrFolderPickerPlugin picker) throws Exception {
+        Call reset = new Call("resetUsbFolders");
+        picker.resetUsbFolders(reset);
+        reset.result.get(5, TimeUnit.SECONDS);
+    }
+
+    @Test public void resultsAfterResetAreCancelledBeforeAnyDocumentAccess() throws Exception {
         Context isolated = new ContextWrapper(InstrumentationRegistry.getInstrumentation().getTargetContext()) {
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
                 return super.getSharedPreferences("test_picker_" + name, mode);
             }
             @Override public File getCacheDir() { return new File(super.getCacheDir(), "test_picker"); }
+            @Override public File getNoBackupFilesDir() { return new File(super.getNoBackupFilesDir(), "test_picker"); }
         };
         ItrFolderPickerPlugin picker = new ItrFolderPickerPlugin() {
             @Override public Context getContext() { return isolated; }
@@ -50,14 +58,30 @@ public class UsbPickerSessionTest {
         };
         picker.load();
         try {
+            Intent data = new Intent().setData(Uri.parse("content://example.invalid/tree/drive%3ADATA"));
+            ActivityResult result = new ActivityResult(Activity.RESULT_OK, data);
             Call selection = new Call("selectFolder");
             picker.selectFolder(selection);
-            Call reset = new Call("resetUsbFolders");
-            picker.resetUsbFolders(reset);
-            reset.result.get(5, TimeUnit.SECONDS);
-            Intent data = new Intent().setData(Uri.parse("content://example.invalid/tree/drive%3ADATA"));
-            picker.folderSelected(selection, new ActivityResult(Activity.RESULT_OK, data));
+            reset(picker);
+            // A new login cannot replace Capacitor's pending picker with its own.
+            Call overlapping = new Call("selectFiles");
+            picker.selectFiles(overlapping);
+            assertTrue(overlapping.result.isCompletedExceptionally());
+            picker.folderSelected(selection, result);
             assertTrue(selection.result.get(5, TimeUnit.SECONDS).optBoolean("cancelled"));
+
+            Call files = new Call("selectFiles");
+            files.getData().put("deviceType", "GNC_2000");
+            picker.selectFiles(files);
+            reset(picker);
+            picker.filesSelected(files, result);
+            assertTrue(files.result.get(5, TimeUnit.SECONDS).optBoolean("cancelled"));
+
+            Call export = new Call("exportBackup");
+            picker.exportBackup(export);
+            reset(picker);
+            picker.backupDestinationSelected(export, result);
+            assertFalse(export.result.get(5, TimeUnit.SECONDS).getBoolean("saved"));
         } finally {
             picker.handleOnDestroy();
         }

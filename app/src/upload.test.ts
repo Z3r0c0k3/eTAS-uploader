@@ -1,8 +1,10 @@
+import "fake-indexeddb/auto";
 import { unzipSync } from "fflate";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { candidatesFrom } from "./files";
+import { openBackup } from "./backup";
 import type { Account, AppSettings } from "./types";
-import { packageRecords, uploadRecords } from "./upload";
+import { packageRecords, UploadFailure, uploadRecords } from "./upload";
 
 const settings: AppSettings = {
   serverUrl: "https://etas.example", token: "test", deviceName: "0000",
@@ -20,6 +22,35 @@ function record(path: string, contents: string) {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("자동 제출", () => {
+  it("DTR 일부 접수 후 실패하면 해당 요청의 모든 원본을 담은 백업과 제한된 오류 정보만 남긴다", async () => {
+    const request = vi.fn()
+      .mockResolvedValueOnce(Response.json({ id: "first", state: "RECEIVED" }))
+      .mockResolvedValueOnce(Response.json({ error: { code: "ACCOUNT_CHANGED", message: "sensitive" } }, { status: 409 }));
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom([record("a/one.dtr", "a".repeat(70)), record("b/one.dtr", "b".repeat(70))]);
+    const accepted = vi.fn();
+    const error = await uploadRecords(settings, { ...account, deviceType: "ECO_DTG_1000" }, records, vi.fn(), accepted)
+      .catch(caught => caught);
+    expect(accepted).toHaveBeenCalledWith({ id: "first", state: "RECEIVED" });
+    expect(error).toBeInstanceOf(UploadFailure);
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(error.info).toMatchObject({ status: 409, errorCode: "ACCOUNT_CHANGED", mode: "VALIDATE_ONLY" });
+    expect(JSON.stringify(error.info)).not.toContain("sensitive");
+    const zip = unzipSync(new Uint8Array(await (await openBackup(error.backup)).arrayBuffer()));
+    expect(new TextDecoder().decode(zip["1/one.dtr"])).toBe("a".repeat(70));
+    expect(new TextDecoder().decode(zip["2/one.dtr"])).toBe("b".repeat(70));
+  });
+
+  it("기기 인증 만료 원인을 보존해서 기존 세션 해제 흐름으로 전달한다", async () => {
+    const request = vi.fn().mockResolvedValueOnce(Response.json({ error: { code: "INVALID_TOKEN" } }, { status: 401 }));
+    vi.stubGlobal("fetch", request);
+    const records = candidatesFrom([record("trip.txt", "one")], "ITR_100L");
+    await expect(uploadRecords(settings, account, records, vi.fn())).rejects.toMatchObject({
+      cause: { status: 401, code: "INVALID_TOKEN" },
+    });
+    expect(request).toHaveBeenCalledOnce();
+  });
+
   it("하위 폴더의 한글 TXT와 같은 이름의 동일한 사본을 한 ZIP의 루트에 모은다", async () => {
     const records = candidatesFrom([
       record("DATA/2025/가.txt", "one"), record("DATA/2026/나.TXT", "two"),

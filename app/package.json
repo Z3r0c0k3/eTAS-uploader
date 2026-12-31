@@ -1,8 +1,8 @@
 {
   "name": "etas-uploader-app",
   "private": true,
-  "version": "1.2.3",
-  "androidVersionCode": 6,
+  "version": "1.2.4",
+  "androidVersionCode": 7,
   "type": "module",
   "packageManager": "pnpm@11.7.0",
   "scripts": {
@@ -29,6 +29,7 @@
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "@vitejs/plugin-react": "6.0.3",
+    "fake-indexeddb": "6.2.4",
     "jsdom": "^31.3.0",
     "typescript": "7.0.2",
     "vite": "8.1.4",

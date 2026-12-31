@@ -6,6 +6,7 @@ export interface AppSettings {
   deviceName: string;
   defaultAccountId: string;
   transmitEnabled: boolean;
+  autoCleanUsb?: boolean;
 }
 
 export interface Account {
@@ -15,6 +16,15 @@ export interface Account {
   deviceType: "ECO_DTG_1000" | "ITR_100L" | "GNC_2000";
   createdAt: string;
   updatedAt: string;
+}
+
+export interface UploadErrorInfo {
+  deviceType: Account["deviceType"];
+  mode: SubmitMode;
+  errorCode: string;
+  status: number;
+  failedAt: string;
+  appVersion: string;
 }
 
 export interface FileCandidate {

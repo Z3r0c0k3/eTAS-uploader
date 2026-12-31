@@ -1,4 +1,4 @@
-import type { Account, AppSettings, OfficialResult, Receipt, Submission, SubmitMode } from "./types";
+import type { Account, AppSettings, OfficialResult, Receipt, Submission, SubmitMode, UploadErrorInfo } from "./types";
 
 interface ErrorEnvelope {
   error?: { code?: string; message?: string } | string;
@@ -15,6 +15,10 @@ export class ApiError extends Error {
   ) {
     super(message);
   }
+}
+
+export function checkCancelled(signal?: AbortSignal | null) {
+  if (signal?.aborted) throw new DOMException("Request cancelled", "AbortError");
 }
 
 export interface PrivacyConfig {
@@ -176,21 +180,49 @@ export async function submitRecords(
   route: "itr-archives" | "gnc-archives" | "submissions" = "submissions",
   accountUpdatedAt?: string,
   signal?: AbortSignal,
-): Promise<Receipt> {
+): Promise<Receipt & { httpStatus: number }> {
   const form = new FormData();
   form.append("accountId", accountId);
   if (accountUpdatedAt) form.append("accountUpdatedAt", accountUpdatedAt);
   form.append("mode", mode);
   form.append("idempotencyKey", idempotencyKey);
   form.append("file", file, file.name);
-  const receipt = await jsonRequest<Receipt>(`${serverUrl}/v1/${route}`, {
+  const { body: receipt, status } = await requestWithStatus<Receipt & { mode?: SubmitMode; accountId?: string }>(`${serverUrl}/v1/${route}`, {
     method: "POST",
     signal,
     headers: authorization(token),
     body: form,
   });
-  if (!validSubmissionId(receipt.id) || !receipt.state) throw new Error("접수 응답을 확인할 수 없습니다.");
-  return receipt;
+  // These receipts can authorize USB deletion. Keep known failed IDs for history,
+  // but never treat an unknown state or a different account/mode as acceptance.
+  if (!validSubmissionId(receipt.id) || (receipt.mode !== undefined && receipt.mode !== mode)
+      || (receipt.accountId !== undefined && receipt.accountId !== accountId) || ![
+        "RECEIVED", "RETRY_WAIT", "FORWARDING", "QUEUED", "CONVERTING", "VALIDATING",
+        "READY_TO_TRANSMIT", "TRANSMITTING", "SUCCESS", "FAILED", "STALLED",
+      ].includes(receipt.state)) {
+    throw new ApiError(status, "INVALID_RECEIPT", "접수 응답을 확인할 수 없습니다.");
+  }
+  return { ...receipt, httpStatus: status };
+}
+
+export async function sendUploadErrorReport(
+  serverUrl: string, token: string, info: UploadErrorInfo, backup: Blob, signal?: AbortSignal,
+): Promise<void> {
+  checkCancelled(signal);
+  const body = new FormData();
+  body.append("consent", "yes");
+  body.append("deviceType", info.deviceType);
+  body.append("mode", info.mode);
+  body.append("errorCode", info.errorCode);
+  body.append("status", String(info.status));
+  body.append("failedAt", info.failedAt);
+  body.append("appVersion", info.appVersion);
+  body.append("file", backup, "records.zip");
+  const reply = await jsonRequest<{ ok: boolean; id: string }>(
+    normalizeServerUrl(serverUrl) + "/v1/upload-error-reports",
+    { method: "POST", headers: authorization(token), body, signal },
+  );
+  if (reply.ok !== true || !reply.id) throw new Error("오류 보고 전송 결과를 확인할 수 없습니다.");
 }
 
 export function validSubmissionId(id: unknown): id is string {
@@ -243,15 +275,22 @@ export async function checkServer(serverUrl: string): Promise<{ ok: boolean; age
 }
 
 async function jsonRequest<T>(url: string, init: RequestInit = {}, query?: Record<string, string>): Promise<T> {
+  return (await requestWithStatus<T>(url, init, query)).body;
+}
+
+async function requestWithStatus<T>(url: string, init: RequestInit, query?: Record<string, string>): Promise<{ body: T; status: number }> {
+  checkCancelled(init.signal);
   // Also validate URLs restored from earlier installations before sending any credentials or files.
   const endpoint = normalizeServerUrl(url) + (query ? "?" + new URLSearchParams(query) : "");
   let response: Response;
   try {
     response = await fetch(endpoint, { ...init, redirect: "error", cache: "no-store" });
   } catch {
+    checkCancelled(init.signal);
     throw new ApiError(0, "NETWORK_ERROR", "서버에 연결할 수 없습니다. 인터넷과 서버 주소를 확인해주세요.");
   }
   const body = ((await response.json().catch(() => ({}))) ?? {}) as T & ErrorEnvelope;
+  checkCancelled(init.signal);
   if (!response.ok) {
     if (response.status === 404 && url.includes("/v1/itr-archives")) {
       throw new ApiError(
@@ -270,7 +309,7 @@ async function jsonRequest<T>(url: string, init: RequestInit = {}, query?: Recor
         ?? "요청을 처리하지 못했습니다",
     );
   }
-  return body;
+  return { body, status: response.status };
 }
 
 function authorization(token: string): Record<string, string> {

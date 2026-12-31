@@ -36,21 +36,29 @@ export async function loadSettings(): Promise<AppSettings | null> {
       deviceName: parsed.deviceName,
       defaultAccountId: parsed.defaultAccountId ?? "",
       transmitEnabled: parsed.transmitEnabled ?? false,
+      autoCleanUsb: parsed.autoCleanUsb === true,
     };
   } catch {
     return null;
   }
 }
 
+function savePreferences({ serverUrl, deviceName, defaultAccountId, transmitEnabled, autoCleanUsb }: AppSettings) {
+  return Preferences.set({
+    key: SETTINGS_KEY,
+    value: JSON.stringify({ serverUrl, deviceName, defaultAccountId, transmitEnabled, autoCleanUsb: autoCleanUsb === true }),
+  });
+}
+
 export function saveSettings(settings: AppSettings): Promise<void> {
   return write(async () => {
-    const { token, serverUrl, deviceName, defaultAccountId, transmitEnabled } = settings;
-    await setSecureToken(token);
-    await Preferences.set({
-      key: SETTINGS_KEY,
-      value: JSON.stringify({ serverUrl, deviceName, defaultAccountId, transmitEnabled }),
-    });
+    await setSecureToken(settings.token);
+    await savePreferences(settings);
   });
+}
+
+export function updatePreferences(settings: AppSettings): Promise<void> {
+  return write(() => savePreferences(settings));
 }
 
 export function clearSettings(): Promise<void> {

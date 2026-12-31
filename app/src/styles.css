@@ -45,6 +45,20 @@ button:disabled { cursor: default; opacity: .55; }
 .compact { width: auto; min-height: 48px; padding-inline: 22px; }
 .text-button { border: 0; background: transparent; color: var(--green); font-weight: 800; }
 
+.usb-toggle { margin-block: 14px; }
+.backup-export { margin-top: 12px; }
+.backup-export .text-button { min-height: 44px; padding: 0; }
+.backup-export .secondary-button { margin-top: 10px; }
+.upload-action { display: grid; gap: 14px; }
+.upload-action p, .upload-action h2, .upload-action .danger-button { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.upload-action .receipt { color: var(--green); font-weight: 800; }
+.upload-action small { font-weight: 500; }
+.report-action summary { cursor: pointer; color: var(--green-dark); font-weight: 800; }
+.report-action .upload-action { margin-top: 14px; font-size: .93rem; }
+.storage-help { margin-bottom: 14px; }
+.storage-help p { margin: 0 0 8px; color: var(--amber); line-height: 1.5; }
+.empty-state .text-button { min-height: 48px; margin-top: 8px; }
+
 .mode-note { display: flex; flex-direction: column; gap: 5px; margin: 16px 0 12px; padding: 14px 16px; border-radius: 16px; color: var(--muted); background: var(--amber-soft); font-size: .93rem; }
 .mode-note span { color: var(--amber); font-weight: 900; }
 .mode-note.transmit { background: var(--green-soft); }

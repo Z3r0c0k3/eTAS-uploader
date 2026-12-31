@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { login, logout, listAccounts, normalizeServerUrl, submitRecords } from "./api";
+import { login, logout, listAccounts, normalizeServerUrl, sendUploadErrorReport, submitRecords } from "./api";
 
 const credentials = {
   serverUrl: "https://etas.example/", username: " Driver ", password: " test-password ",
@@ -48,6 +48,39 @@ describe("앱 로그인", () => {
 describe("API 오류 처리", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("알 수 없는 상태, 다른 계정과 다른 제출 방식은 USB 정리 가능한 성공으로 처리하지 않는다", async () => {
+    for (const reply of [{ state: "INVALID" }, { state: "SUCCESS", mode: "VALIDATE_ONLY" }, { state: "RECEIVED", accountId: "other" }]) {
+      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ id: "a", ...reply })));
+      await expect(submitRecords("https://etas.example", "token", "a", "TRANSMIT", new File(["a"], "a.dtr"), "key"))
+        .rejects.toMatchObject({ code: "INVALID_RECEIPT", status: 200 });
+    }
+  });
+
+  it("오류 보고는 인증된 중계 서버에 동의와 진단 항목을 먼저 보내고 마지막에 ZIP을 붙인다", async () => {
+    const request = vi.fn().mockResolvedValue(Response.json({ ok: true, id: "report" }, { status: 201 }));
+    vi.stubGlobal("fetch", request);
+    const file = new File(["zip"], "private-location.zip");
+    const info = {
+      deviceType: "GNC_2000", mode: "TRANSMIT", errorCode: "NETWORK_ERROR",
+      status: 0, failedAt: "2026-12-31T01:02:03.000Z", appVersion: "1.2.3",
+    } as const;
+    const controller = new AbortController();
+    await sendUploadErrorReport("https://etas.example/", "secret", info, file, controller.signal);
+    const [url, init] = request.mock.calls[0];
+    expect(url).toEqual("https://etas.example/v1/upload-error-reports");
+    expect(init).toMatchObject({ method: "POST", headers: { authorization: "Bearer secret" }, redirect: "error", cache: "no-store" });
+    expect(init.signal).toBe(controller.signal);
+    expect([...init.body.keys()]).toEqual(["consent", "deviceType", "mode", "errorCode", "status", "failedAt", "appVersion", "file"]);
+    expect(init.body.get("consent")).toBe("yes");
+    expect(init.body.get("status")).toBe("0");
+    expect(init.body.get("file").name).toBe("records.zip");
+    expect(await init.body.get("file").text()).toBe("zip");
+    controller.abort();
+    await expect(sendUploadErrorReport("https://etas.example/", "secret", info, file, controller.signal))
+      .rejects.toMatchObject({ name: "AbortError" });
+    expect(request).toHaveBeenCalledTimes(1);
   });
 
   it("배포 전 ITR 경로의 404를 사용자가 이해할 수 있게 안내한다", async () => {

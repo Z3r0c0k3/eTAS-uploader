@@ -4,10 +4,12 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App";
 import { ApiError } from "./api";
+import { UploadFailure } from "./upload";
 
 const mock = vi.hoisted(() => ({
   pendingUsb: vi.fn(), consumeUsb: vi.fn(), releaseSession: vi.fn(), upload: vi.fn(), privacy: vi.fn(), accounts: vi.fn(),
-  selectFolder: vi.fn(),
+  selectFolder: vi.fn(), selectFiles: vi.fn(), finishUsb: vi.fn(), openStorageSettings: vi.fn(),
+  openBackup: vi.fn(), clearBackups: vi.fn(), listBackups: vi.fn(), exportBackup: vi.fn(), sendReport: vi.fn(),
   login: vi.fn(), logout: vi.fn(), load: vi.fn(), save: vi.fn(), clear: vi.fn(), erase: vi.fn(), resetUsb: vi.fn(),
   privacyConfig: vi.fn(), consent: vi.fn(), updateAccount: vi.fn(),
   update: { check: vi.fn(), download: vi.fn(), requestPermission: vi.fn(), install: vi.fn() },
@@ -30,6 +32,8 @@ vi.mock("./native-itr-folder", () => ({
     pendingUsb: mock.pendingUsb,
     consumeUsb: mock.consumeUsb,
     resetUsbFolders: mock.resetUsb,
+    selectFiles: mock.selectFiles, finishUsb: mock.finishUsb, openStorageSettings: mock.openStorageSettings,
+    listBackups: mock.listBackups, exportBackup: mock.exportBackup,
     addListener: async (_event: string, fn: () => void) => {
       mock.attached = fn;
       return { remove: () => { if (mock.attached === fn) mock.attached = undefined; } };
@@ -37,12 +41,16 @@ vi.mock("./native-itr-folder", () => ({
   },
 }));
 vi.mock("./storage", () => ({
-  saveSettings: mock.save, loadSettings: mock.load, clearSettings: mock.clear,
+  saveSettings: mock.save, updatePreferences: mock.save, loadSettings: mock.load, clearSettings: mock.clear,
 }));
-vi.mock("./upload", () => ({ uploadRecords: mock.upload }));
+vi.mock("./backup", () => ({ openBackup: mock.openBackup, clearBackups: mock.clearBackups }));
+vi.mock("./upload", async importOriginal => ({
+  ...await importOriginal<typeof import("./upload")>(), uploadRecords: mock.upload,
+}));
 vi.mock("./api", async importOriginal => ({
   ...await importOriginal<typeof import("./api")>(),
   getPrivacyStatus: mock.privacy, listAccounts: mock.accounts,
+  sendUploadErrorReport: mock.sendReport,
   registerNotificationToken: mock.registerToken, revokeNotificationToken: mock.revokeToken,
   listSubmissions: mock.submissions, getSubmission: mock.detail, getOfficialResult: mock.result,
   getPrivacyConfig: mock.privacyConfig, acceptCurrentPrivacy: mock.consent,
@@ -78,6 +86,9 @@ beforeEach(() => {
   mock.update.check.mockResolvedValue({ available: false });
   mock.pendingUsb.mockResolvedValue({ pending: false });
   mock.consumeUsb.mockResolvedValue({ attached: false });
+  mock.finishUsb.mockResolvedValue({ deletedCount: 1, ejected: true });
+  mock.openStorageSettings.mockResolvedValue(undefined);
+  mock.upload.mockImplementation(async (_, _a, _b, _c, accepted) => accepted({ id: "receipt", state: "RECEIVED" }));
   mock.privacy.mockResolvedValue({ current: true });
   mock.accounts.mockResolvedValue([{ id: "car", deviceType: "ITR_100L", alias: "trip", updatedAt: "revision" }]);
   const host = document.createElement("div");
@@ -91,7 +102,207 @@ afterEach(async () => {
 });
 const mount = () => act(async () => root.render(createElement(StrictMode, null, createElement(App))));
 const click = (label: string) => act(async () => {
-  Array.from(document.querySelectorAll("button")).find(el => el.textContent?.includes(label))!.click();
+  const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("button, summary"));
+  (buttons.find(el => el.closest("nav") && el.textContent?.endsWith(label))
+    ?? buttons.find(el => el.textContent?.includes(label)))!.click();
+});
+
+const writable = { ...attached, usbCleanupAvailable: true };
+
+async function plugIn() {
+  mock.consumeUsb.mockResolvedValueOnce(writable);
+  await act(async () => mock.attached!());
+}
+
+it("USB 정리를 거절하면 원본은 유지하고 선택이 끝난 뒤 세션을 닫는다", async () => {
+  await mount();
+  await plugIn();
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("1개만");
+  expect(mock.releaseSession).not.toHaveBeenCalled();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  await click("USB 그대로 두기");
+  expect(mock.releaseSession).toHaveBeenCalledOnce();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  expect(mock.save).not.toHaveBeenCalled();
+});
+
+it("항상 선택을 저장하고 다음 접수부터 자동 정리하며 설정에서 끌 수 있다", async () => {
+  await mount();
+  await plugIn();
+  await act(async () => document.querySelector<HTMLInputElement>('[role="dialog"] input')!.click());
+  await click("기록 삭제 후 안전 제거");
+  expect(mock.finishUsb).toHaveBeenCalledWith({ sessionId: "session", fileIds: ["file"] });
+  expect(mock.upload).toHaveBeenCalledBefore(mock.finishUsb);
+  expect(mock.finishUsb).toHaveBeenCalledBefore(mock.releaseSession);
+  expect(mock.save).toHaveBeenCalledWith(expect.objectContaining({ autoCleanUsb: true }));
+  expect(document.body.textContent).toContain("안전 제거가 끝나");
+  await plugIn();
+  expect(mock.finishUsb).toHaveBeenCalledTimes(2);
+  await click("설정");
+  const toggle = document.querySelector<HTMLInputElement>(".usb-toggle input")!;
+  expect(toggle.checked).toBe(true);
+  let finishSave!: () => void;
+  mock.save.mockReturnValueOnce(new Promise<void>(resolve => { finishSave = resolve; }));
+  await act(async () => toggle.click());
+  expect(mock.save).toHaveBeenLastCalledWith(expect.objectContaining({ autoCleanUsb: false }));
+  await plugIn();
+  expect(mock.upload).toHaveBeenCalledTimes(2);
+  mock.pendingUsb.mockResolvedValueOnce({ pending: true });
+  await act(async () => finishSave());
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  await click("USB 그대로 두기");
+  expect(mock.finishUsb).toHaveBeenCalledTimes(2);
+});
+
+it("설정에서 선택한 백업만 Android 문서 선택기로 내보낸다", async () => {
+  mock.listBackups.mockResolvedValueOnce({ items: [
+    { backupId: "newer", size: 512, savedAt: 4000 }, { backupId: "older", size: 100, savedAt: 2000 },
+  ] });
+  mock.exportBackup.mockResolvedValueOnce({ saved: true });
+  await mount();
+  await click("설정");
+  await click("기기 백업 목록 보기");
+  expect(mock.exportBackup).not.toHaveBeenCalled();
+  const select = document.querySelector<HTMLSelectElement>(".backup-export select")!;
+  await act(async () => {
+    select.value = "older";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await click("백업 ZIP 사본 저장");
+  expect(mock.exportBackup).toHaveBeenCalledWith({ backupId: "older" });
+  expect(mock.sendReport).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("사본을 저장했습니다");
+});
+
+it("Android 개별 파일 접수는 자동 초기화를 켜도 원본을 정리하지 않는다", async () => {
+  mock.accounts.mockResolvedValue([{ id: "car", deviceType: "GNC_2000", alias: "trip", updatedAt: "revision" }]);
+  mock.selectFiles.mockResolvedValue({ sessionId: "manual",
+    files: [{ name: "a.D20", relativePath: "a.D20", size: 32, fileId: "a" }] });
+  await mount();
+  await click("설정");
+  await act(async () => document.querySelector<HTMLInputElement>(".usb-toggle input")!.click());
+  await click("제출");
+  await click("D20 파일 직접 선택");
+  expect(mock.selectFiles).toHaveBeenCalledWith({ deviceType: "GNC_2000" });
+  expect(mock.upload).toHaveBeenCalledOnce();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+});
+
+it("마운트 해제를 확인하지 못하면 Android 설정을 안내하며 자동 정리를 저장하지 않는다", async () => {
+  mock.finishUsb.mockResolvedValueOnce({ deletedCount: 1, ejected: false });
+  await mount();
+  await plugIn();
+  await click("기록 삭제 후 안전 제거");
+  expect(document.body.textContent).not.toContain("빼셔도");
+  expect(document.body.textContent).toContain("마운트 해제");
+  await click("저장소 설정 열기");
+  expect(mock.openStorageSettings).toHaveBeenCalledOnce();
+  expect(mock.save).not.toHaveBeenCalled();
+});
+
+it("이미 접수한 USB의 정리 오류는 업로드 오류와 구분한다", async () => {
+  mock.finishUsb.mockRejectedValueOnce(new Error("연결 변경"));
+  await mount();
+  await plugIn();
+  await click("기록 삭제 후 안전 제거");
+  expect(document.body.textContent).toContain("운행기록이 업로드 되었어요.");
+  expect(document.body.textContent).toContain("연결 변경");
+  expect(document.body.textContent).not.toContain("개발자에게 오류");
+  expect(mock.upload).toHaveBeenCalledOnce();
+});
+
+const failure = new UploadFailure(new Error("접수 실패"), { backupId: "backup", size: 512 }, {
+  appVersion: "1.2.0", mode: "TRANSMIT", deviceType: "ITR_100L", status: 400,
+  errorCode: "REQUEST_FAILED", failedAt: "2026-12-27T12:10:20.000Z",
+});
+
+it("전송 실패 후 정리하지 않고 명시적으로 동의한 경우에만 해당 백업을 다시 열어 보낸다", async () => {
+  mock.upload.mockRejectedValueOnce(failure);
+  const file = new Blob(["zip"]);
+  mock.openBackup.mockResolvedValue(file);
+  mock.sendReport.mockRejectedValueOnce(new Error("채널 미설정"));
+  await mount();
+  await plugIn();
+  expect(mock.releaseSession).toHaveBeenCalledOnce();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  await click("개발자에게 오류 보내기");
+  expect(document.body.textContent).toContain("과거 위치");
+  expect(mock.openBackup).not.toHaveBeenCalled();
+  expect(mock.sendReport).not.toHaveBeenCalled();
+  await click("동의하고 백업과 오류 보내기");
+  expect(mock.openBackup).toHaveBeenCalledWith(failure.backup, expect.any(AbortSignal));
+  expect(mock.sendReport).toHaveBeenCalledWith("https://etas.example", "local", failure.info, file, expect.any(AbortSignal));
+  expect(document.body.textContent).toContain("채널 미설정");
+  await click("개발자에게 오류 보내기");
+  await click("동의하고 백업과 오류 보내기");
+  expect(document.body.textContent).toContain("개발자에게 오류를 보냈습니다");
+  expect(document.querySelector(".report-action")).toBeNull();
+  expect(mock.upload).toHaveBeenCalledOnce();
+});
+
+it("오류 전송 거부와 로그아웃은 백업 내용을 전송하지 않는다", async () => {
+  mock.upload.mockRejectedValueOnce(failure);
+  vi.stubGlobal("confirm", () => true);
+  await mount();
+  await plugIn();
+  await click("개발자에게 오류 보내기");
+  await click("보내지 않기");
+  expect(mock.openBackup).not.toHaveBeenCalled();
+  expect(mock.sendReport).not.toHaveBeenCalled();
+  await click("설정");
+  await click("로그아웃");
+  expect(mock.clearBackups).toHaveBeenCalledOnce();
+  expect(mock.clear).toHaveBeenCalledOnce();
+});
+
+it("USB 정리 확인 중 세션이 만료되면 질문을 닫고 원본을 보존한다", async () => {
+  await mount();
+  await plugIn();
+  expect(document.querySelector('[role="dialog"]')).not.toBeNull();
+  mock.registerToken.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { mock.tokenChanged!(); });
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  expect(mock.releaseSession).toHaveBeenCalledOnce();
+  expect(mock.clearBackups).toHaveBeenCalledOnce();
+});
+
+it("백업 후 인증이 만료된 경우 오류 보고 대신 로그인을 요청한다", async () => {
+  mock.upload.mockRejectedValueOnce(new UploadFailure(
+    new ApiError(401, "INVALID_TOKEN", "revoked"), failure.backup, failure.info,
+  ));
+  await mount();
+  await plugIn();
+  expect(document.body.textContent).toContain("다시 로그인");
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  expect(mock.clearBackups).toHaveBeenCalledOnce();
+  expect(document.querySelector(".report-action")).toBeNull();
+});
+
+it("오류 보고용 백업을 여는 중 인증이 만료되면 파일을 보내지 않는다", async () => {
+  mock.upload.mockRejectedValueOnce(failure);
+  let finish!: (value: Blob) => void;
+  mock.openBackup.mockReturnValueOnce(new Promise<Blob>(resolve => { finish = resolve; }));
+  await mount();
+  await plugIn();
+  await click("개발자에게 오류 보내기");
+  await click("동의하고 백업과 오류 보내기");
+  mock.registerToken.mockRejectedValueOnce(new ApiError(401, "INVALID_TOKEN", "revoked"));
+  await act(async () => { mock.tokenChanged!(); });
+  await act(async () => finish(new Blob(["zip"])));
+  expect(mock.openBackup.mock.calls[0][1].aborted).toBe(true);
+  expect(mock.sendReport).not.toHaveBeenCalled();
+  expect(document.body.textContent).toContain("다시 로그인");
+});
+
+it("이전 백업 정리에 실패하면 새 사용자 세션을 열지 않는다", async () => {
+  mock.load.mockResolvedValue(null);
+  mock.clearBackups.mockRejectedValue(new Error("storage error"));
+  await mount();
+  await signIn();
+  expect(mock.save).not.toHaveBeenCalled();
+  expect(mock.logout).toHaveBeenCalledWith("https://etas.zerocoke.kr", "fresh");
+  expect(document.body.textContent).toContain("백업을 지우지 못했어요");
 });
 
 it("콜드 스타트에서는 동의와 계정을 확인한 후 한 번만 자동 제출한다", async () => {
@@ -186,6 +397,39 @@ it("취소하거나 권한을 받지 못하면 전송하지 않는다", async ()
   expect(mock.upload).not.toHaveBeenCalled();
 });
 
+it("늦게 끝난 계정 변경이 꺼둔 USB 자동 초기화를 다시 켜지 않는다", async () => {
+  let done!: (account: object) => void;
+  mock.updateAccount.mockReturnValueOnce(new Promise<object>(resolve => { done = resolve; }));
+  await mount();
+  await click("설정");
+  const toggle = document.querySelector<HTMLInputElement>(".usb-toggle input")!;
+  await act(async () => toggle.click());
+  await click("공단 계정 변경");
+  await act(async () => {
+    document.querySelector("form.inline-form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  });
+  expect(mock.updateAccount).toHaveBeenCalledOnce();
+  await act(async () => toggle.click());
+  await act(async () => done({ id: "car", deviceType: "ITR_100L", alias: "edited", updatedAt: "next" }));
+  expect(mock.save).toHaveBeenLastCalledWith(expect.objectContaining({ autoCleanUsb: false }));
+  await plugIn();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  await click("USB 그대로 두기");
+});
+
+it("자동 초기화 해제를 저장하지 못하면 경고하고 다음 전송에서 다시 묻는다", async () => {
+  await mount();
+  await click("설정");
+  const toggle = document.querySelector<HTMLInputElement>(".usb-toggle input")!;
+  await act(async () => toggle.click());
+  mock.save.mockRejectedValueOnce(new Error("write failed"));
+  await act(async () => toggle.click());
+  expect(document.body.textContent).toContain("USB를 연결하기 전에 설정을 다시 확인");
+  await plugIn();
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+  await click("USB 그대로 두기");
+});
+
 it("USB 연결 없이 전송 설정을 바꿔도 계정 편집을 유지한다", async () => {
   await mount();
   await click("설정");
@@ -205,7 +449,7 @@ it("최신 약관에 동의하지 않은 기기는 USB를 읽지 않는다", asy
   expect(document.body.textContent).toContain("개인정보 안내 확인");
 });
 
-const newer = { available: true, versionCode: 6, version: "1.2.3", size: 5_000_000 };
+const newer = { available: true, versionCode: 8, version: "1.2.5", size: 5_000_000 };
 
 it("업데이트 확인 실패는 자동 제출을 막지 않고 설정에서 재시도할 수 있다", async () => {
   mock.update.check.mockRejectedValueOnce(new Error("릴리스 없음"));
@@ -226,18 +470,18 @@ it("새 버전 설치는 사용자가 선택하고 권한을 허용한 뒤에만
   mock.update.download.mockResolvedValue({ canInstall: false });
   mock.update.requestPermission.mockRejectedValueOnce(new Error("설치 거부"));
   await mount();
-  expect(document.body.textContent).toContain("1.2.3");
+  expect(document.body.textContent).toContain(newer.version);
   expect(mock.update.download).not.toHaveBeenCalled();
   await click("나중에");
-  expect(document.body.textContent).not.toContain("1.2.3");
+  expect(document.body.textContent).not.toContain(newer.version);
   await click("설정");
   await click("업데이트");
-  expect(mock.update.download).toHaveBeenCalledWith({ versionCode: 6 });
+  expect(mock.update.download).toHaveBeenCalledWith({ versionCode: newer.versionCode });
   expect(mock.update.install).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("설치 거부");
   await click("업데이트");
   expect(mock.update.requestPermission).toHaveBeenCalledTimes(2);
-  expect(mock.update.install).toHaveBeenCalledWith({ versionCode: 6 });
+  expect(mock.update.install).toHaveBeenCalledWith({ versionCode: newer.versionCode });
 });
 
 it("업데이트 파일을 받는 중 USB 제출이 시작되면 설치 화면을 띄우지 않는다", async () => {
@@ -287,6 +531,7 @@ it("로그인하면 공단 계정을 복원하고 비밀번호 저장이나 실�
     privacyVersion: "v1", locationTermsVersion: "v2",
   });
   expect(mock.accounts).toHaveBeenCalledWith("https://etas.zerocoke.kr", "fresh");
+  expect(mock.clearBackups).toHaveBeenCalledBefore(mock.save);
   expect(mock.save).toHaveBeenLastCalledWith({
     serverUrl: "https://etas.zerocoke.kr", token: "fresh", deviceName: "driver2",
     defaultAccountId: "car", transmitEnabled: false,

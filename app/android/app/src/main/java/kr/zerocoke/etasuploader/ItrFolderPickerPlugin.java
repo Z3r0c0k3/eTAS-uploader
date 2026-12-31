@@ -1,11 +1,14 @@
 package kr.zerocoke.etasuploader;
 
 import android.app.Activity;
+import android.content.ClipData;
 import android.content.ContentResolver;
 import android.content.Intent;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
+import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.Base64;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSArray;
@@ -21,6 +24,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.security.MessageDigest;
 import java.text.Normalizer;
 import java.util.ArrayList;
@@ -42,13 +46,18 @@ public class ItrFolderPickerPlugin extends Plugin {
     private static final int MAXIMUM_FOLDER_DEPTH = 40;
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final Map<String, Map<String, RecordZip.Source>> staged = new HashMap<>();
+    private final Map<String, UsbCleanup> usbSessions = new HashMap<>();
+    private final Map<String, String> sessionBackups = new HashMap<>();
+    private RecordBackups backups;
     private UsbFolderAccess usb;
     // A DocumentsUI result can arrive after logout or even be restored into a new activity.
     private volatile String folderSession = UUID.randomUUID().toString();
+    private PluginCall activePicker;
 
     @Override
     public void load() {
         usb = new UsbFolderAccess(getContext());
+        backups = new RecordBackups(getContext().getNoBackupFilesDir());
         executor.execute(this::removeExpiredSessions);
     }
 
@@ -86,17 +95,10 @@ public class ItrFolderPickerPlugin extends Plugin {
                     return;
                 }
                 if (tree != null) {
-                    importFolder(call, tree, false);
+                    importFolder(call, tree, null);
                 } else {
                     Intent intent = usb.picker();
-                    getActivity().runOnUiThread(() -> {
-                        try {
-                            if (current(call)) startActivityForResult(call, intent, "folderSelected");
-                            else cancelSelection(call);
-                        } catch (RuntimeException error) {
-                            call.reject("USB 폴더 선택기를 열 수 없습니다", "USB_PICKER_FAILED", error);
-                        }
-                    });
+                    getActivity().runOnUiThread(() -> launchPicker(call, intent, "folderSelected"));
                 }
             } catch (Exception error) {
                 call.reject(error.getMessage(), "USB_IMPORT_FAILED", error);
@@ -110,8 +112,10 @@ public class ItrFolderPickerPlugin extends Plugin {
         folderSession = UUID.randomUUID().toString();
         executor.execute(() -> {
             try {
-                usb.reset();
                 staged.clear();
+                usbSessions.clear();
+                sessionBackups.clear();
+                usb.reset();
                 if (!deleteRecursively(sessionsRoot())) throw new IOException("USB 임시 파일 삭제 실패");
                 call.resolve();
             } catch (Exception error) {
@@ -129,13 +133,103 @@ public class ItrFolderPickerPlugin extends Plugin {
         }
     }
 
+    // Capacitor stores a single lastPluginCallId for all activity callbacks of
+    // this plugin. Keep that slot reserved until the old chooser actually returns,
+    // even if a logout invalidates the call and another user signs in meanwhile.
+    private synchronized void launchPicker(PluginCall call, Intent intent, String callback) {
+        if (!current(call)) {
+            cancelSelection(call);
+            return;
+        }
+        if (activePicker != null) {
+            call.reject("먼저 열린 파일 선택 창을 닫아주세요.", "PICKER_BUSY");
+            return;
+        }
+        activePicker = call;
+        try {
+            startActivityForResult(call, intent, callback);
+        } catch (RuntimeException error) {
+            activePicker = null;
+            call.reject("파일 선택 창을 열 수 없습니다.", "PICKER_FAILED", error);
+        }
+    }
+
+    private synchronized boolean returnedToCurrentSession(PluginCall call) {
+        if (activePicker != call) return false;
+        activePicker = null;
+        return current(call);
+    }
+
     @PluginMethod
     public void selectFolder(PluginCall call) {
         call.getData().put("folderSession", folderSession);
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         intent.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-        startActivityForResult(call, intent, "folderSelected");
+        launchPicker(call, intent, "folderSelected");
+    }
+
+    @PluginMethod
+    public void selectFiles(PluginCall call) {
+        call.getData().put("folderSession", folderSession);
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT)
+            .setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
+            .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        launchPicker(call, intent, "filesSelected");
+    }
+
+    @ActivityCallback
+    void filesSelected(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        Intent data = result.getData();
+        if (!returnedToCurrentSession(call) || result.getResultCode() != Activity.RESULT_OK || data == null) {
+            cancelSelection(call);
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                if (!current(call)) {
+                    cancelSelection(call);
+                    return;
+                }
+                String suffix = extension(call.getString("deviceType", ""));
+                ClipData clip = data.getClipData();
+                int count = clip == null ? 1 : clip.getItemCount();
+                if (suffix == null || count < 1 || count > RecordZip.MAX_FILES) {
+                    throw new IOException("장치와 운행기록 파일 개수를 확인해주세요.");
+                }
+                List<SourceFile> files = new ArrayList<>();
+                String[] columns = { OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE };
+                for (int i = 0; i < count; i++) {
+                    if (!current(call)) {
+                        cancelSelection(call);
+                        return;
+                    }
+                    Uri uri = clip == null ? data.getData() : clip.getItemAt(i).getUri();
+                    if (uri == null || !ContentResolver.SCHEME_CONTENT.equals(uri.getScheme())) {
+                        throw new IOException("선택한 파일을 열 수 없습니다.");
+                    }
+                    try (Cursor row = getContext().getContentResolver().query(uri, columns, null, null, null)) {
+                        if (row == null || !row.moveToFirst()) throw new IOException("선택한 파일을 확인할 수 없습니다.");
+                        String name = cleanSegment(row.getString(row.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)));
+                        if (name.startsWith(".") || !name.toLowerCase(Locale.ROOT).endsWith(suffix)) {
+                            throw new IOException(suffix.toUpperCase(Locale.ROOT) + " 운행기록 파일을 선택해주세요.");
+                        }
+                        int size = row.getColumnIndex(OpenableColumns.SIZE);
+                        long bytes = size < 0 || row.isNull(size) ? -1 : row.getLong(size);
+                        files.add(new SourceFile(uri, name, name, System.currentTimeMillis(), bytes));
+                    }
+                }
+                // A file grant carries no USB folder identity or cleanup permission.
+                JSObject selection = stageFiles(call, files, suffix, null);
+                if (current(call)) call.resolve(selection);
+                else cancelSelection(call);
+            } catch (Exception error) {
+                if (!current(call)) cancelSelection(call);
+                else call.reject(error.getMessage(), "FILE_IMPORT_FAILED", error);
+            }
+        });
     }
 
     private boolean current(PluginCall call) {
@@ -143,6 +237,10 @@ public class ItrFolderPickerPlugin extends Plugin {
     }
 
     private void cancelSelection(PluginCall call) {
+        if ("exportBackup".equals(call.getMethodName())) {
+            call.resolve(new JSObject().put("saved", false));
+            return;
+        }
         JSObject cancelled = new JSObject().put("cancelled", true);
         if ("consumeUsb".equals(call.getMethodName())) cancelled.put("attached", true);
         call.resolve(cancelled);
@@ -151,7 +249,7 @@ public class ItrFolderPickerPlugin extends Plugin {
     @ActivityCallback
     void folderSelected(PluginCall call, ActivityResult activityResult) {
         if (call == null) return;
-        if (!current(call) || activityResult.getResultCode() != Activity.RESULT_OK) {
+        if (!returnedToCurrentSession(call) || activityResult.getResultCode() != Activity.RESULT_OK) {
             cancelSelection(call);
             return;
         }
@@ -162,30 +260,72 @@ public class ItrFolderPickerPlugin extends Plugin {
             return;
         }
 
-        executor.execute(() -> importFolder(call, treeUri, true));
+        executor.execute(() -> importFolder(call, treeUri, data));
     }
 
-    private void importFolder(PluginCall call, Uri tree, boolean fromPicker) {
+    private void importFolder(PluginCall call, Uri tree, Intent result) {
         if (!current(call)) {
             cancelSelection(call);
             return;
         }
         boolean automatic = "consumeUsb".equals(call.getMethodName());
         try {
-            String type = automatic ? call.getString("deviceType") : null;
-            String key = automatic && fromPicker
+            String type = call.getString("deviceType", "ITR_100L");
+            String key = automatic && result != null
                 ? usb.pairingKey(call.getString("usbName"), call.getString("accountId"), type, tree) : null;
-            JSObject selection = stageFolder(tree, type);
+            JSObject selection = stageFolder(call, tree, type, automatic ? call.getString("usbName") : null);
             if (!current(call)) {
                 cancelSelection(call);
                 return;
             }
-            if (key != null) usb.remember(key, tree);
+            if (key != null) usb.remember(key, tree, result.getFlags());
             if (automatic) selection.put("attached", true);
             call.resolve(selection);
         } catch (Exception error) {
-            call.reject(error.getMessage(), automatic ? "USB_IMPORT_FAILED" : "ITR_FOLDER_IMPORT_FAILED", error);
+            if (!current(call)) cancelSelection(call);
+            else call.reject(error.getMessage(), automatic ? "USB_IMPORT_FAILED" : "ITR_FOLDER_IMPORT_FAILED", error);
         }
+    }
+
+    @PluginMethod
+    public void finishUsb(PluginCall call) {
+        String sessionId = canonicalUuid(call.getString("sessionId"));
+        JSArray ids = call.getArray("fileIds");
+        executor.execute(() -> {
+            // A session can be consumed only once, even on partial failure.
+            UsbCleanup cleanup = usbSessions.remove(sessionId);
+            if (cleanup == null || ids == null || ids.length() == 0 || ids.length() > RecordZip.MAX_FILES) {
+                call.reject("초기화할 USB 폴더를 확인할 수 없습니다.", "INVALID_USB_SESSION");
+                return;
+            }
+            try {
+                // The backup must still be intact and belong to this exact import.
+                backups.open(sessionBackups.get(sessionId));
+                boolean ejected = cleanup.finish(ids.toList());
+                call.resolve(new JSObject().put("deletedCount", cleanup.deletedCount()).put("ejected", ejected));
+            } catch (Exception error) {
+                String reason = error instanceof IOException && error.getCause() == null
+                    ? error.getMessage() : "USB 연결과 폴더 쓰기 권한을 확인해주세요.";
+                call.reject("USB 초기화 중단 (" + cleanup.deletedCount() + "개 삭제). " + reason,
+                    "USB_CLEANUP_FAILED", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openStorageSettings(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            for (String action : new String[]{ Settings.ACTION_MEMORY_CARD_SETTINGS, Settings.ACTION_INTERNAL_STORAGE_SETTINGS }) {
+                try {
+                    getActivity().startActivity(new Intent(action));
+                    call.resolve();
+                    return;
+                } catch (RuntimeException ignored) {
+                    // Not every Android build exposes both settings screens.
+                }
+            }
+            call.reject("Android 설정이나 USB 알림에서 직접 안전 제거해주세요.", "STORAGE_SETTINGS_UNAVAILABLE");
+        });
     }
 
     @PluginMethod
@@ -215,12 +355,128 @@ public class ItrFolderPickerPlugin extends Plugin {
                 for (Map.Entry<String, RecordZip.Source> item : session.entrySet()) {
                     if (requested.contains(item.getKey())) files.add(item.getValue());
                 }
+                String backupId = sessionBackups.get(sessionId);
+                if (backupId != null && files.size() == session.size() && RecordBackups.canReuse(files, format)) {
+                    File backup = backups.open(backupId);
+                    call.resolve(new JSObject().put("uri", Uri.fromFile(backup).toString())
+                        .put("size", backup.length()).put("sha256", backupId.substring(8)).put("fileCount", files.size()));
+                    return;
+                }
                 File output = new File(sessionDirectory(sessionId), format.archiveName);
                 RecordZip zip = RecordZip.create(output, files, format);
                 call.resolve(new JSObject().put("uri", Uri.fromFile(output).toString())
                     .put("size", output.length()).put("sha256", zip.sha256).put("fileCount", zip.fileCount));
             } catch (Exception error) {
                 call.reject(error.getMessage(), format == RecordZip.Format.GNC_2000 ? "GNC_ZIP_FAILED" : "ITR_ZIP_FAILED", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void backupSession(PluginCall call) {
+        String sessionId = canonicalUuid(call.getString("sessionId"));
+        JSArray ids = call.getArray("fileIds");
+        executor.execute(() -> {
+            try {
+                Map<String, RecordZip.Source> session = staged.get(sessionId);
+                if (session == null || ids == null || ids.length() != session.size()
+                    || !session.keySet().equals(new HashSet<>(ids.<String>toList()))) {
+                    throw new IOException("백업할 운행기록을 다시 선택해주세요.");
+                }
+                RecordBackups.Snapshot snapshot = backups.save(new ArrayList<>(session.values()));
+                sessionBackups.put(sessionId, snapshot.id);
+                call.resolve(new JSObject().put("backupId", snapshot.id).put("size", snapshot.file.length()));
+            } catch (Exception error) {
+                call.reject("운행기록을 백업하지 못했습니다. 파일과 기기 저장 공간을 확인해주세요.", "BACKUP_FAILED", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openBackup(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                File file = backups.open(call.getString("backupId", ""));
+                call.resolve(new JSObject().put("uri", Uri.fromFile(file).toString()).put("size", file.length()));
+            } catch (Exception error) {
+                call.reject("이 전송의 백업을 확인할 수 없습니다.", "BACKUP_NOT_FOUND", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void listBackups(PluginCall call) {
+        executor.execute(() -> {
+            try {
+                JSArray items = new JSArray();
+                for (RecordBackups.Snapshot snapshot : backups.list()) {
+                    items.put(new JSObject().put("backupId", snapshot.id)
+                        .put("savedAt", snapshot.file.lastModified()).put("size", snapshot.file.length()));
+                }
+                call.resolve(new JSObject().put("items", items));
+            } catch (IOException error) {
+                call.reject("백업 목록을 확인할 수 없습니다.", "BACKUP_LIST_FAILED", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void exportBackup(PluginCall call) {
+        call.getData().put("folderSession", folderSession);
+        Intent picker = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType("application/zip").putExtra(Intent.EXTRA_TITLE, "eTAS-records.zip");
+        launchPicker(call, picker, "backupDestinationSelected");
+    }
+
+    @ActivityCallback
+    void backupDestinationSelected(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (!returnedToCurrentSession(call) || result.getResultCode() != Activity.RESULT_OK) {
+            cancelSelection(call);
+            return;
+        }
+        Uri target = result.getData() == null ? null : result.getData().getData();
+        if (target == null || !ContentResolver.SCHEME_CONTENT.equals(target.getScheme())) {
+            call.reject("저장할 문서를 확인할 수 없습니다.", "INVALID_BACKUP_DESTINATION");
+            return;
+        }
+        executor.execute(() -> {
+            try {
+                if (!current(call)) {
+                    cancelSelection(call);
+                    return;
+                }
+                String id = call.getString("backupId", "");
+                File file = backups.open(id);
+                if (!current(call)) {
+                    cancelSelection(call);
+                    return;
+                }
+                try (InputStream input = new FileInputStream(file);
+                     OutputStream output = getContext().getContentResolver().openOutputStream(target, "wt")) {
+                    if (output == null) throw new IOException("저장할 문서를 열 수 없습니다.");
+                    MessageDigest hash = RecordZip.sha256();
+                    RecordZip.copy(input, output, hash, new byte[64 * 1024], file.length(), () -> current(call));
+                    if (!id.endsWith(RecordZip.hex(hash))) throw new IOException("백업 파일이 변경되었습니다.");
+                }
+                call.resolve(new JSObject().put("saved", true));
+            } catch (Exception error) {
+                if (!current(call)) cancelSelection(call);
+                else call.reject("백업 사본을 저장하지 못했습니다. 기기의 임시 백업은 유지됩니다.", "BACKUP_EXPORT_FAILED", error);
+            }
+        });
+    }
+
+    @PluginMethod
+    public void clearBackups(PluginCall call) {
+        folderSession = UUID.randomUUID().toString();
+        executor.execute(() -> {
+            try {
+                sessionBackups.clear();
+                backups.clear();
+                call.resolve();
+            } catch (Exception error) {
+                call.reject("기기에 저장된 운행기록 백업을 삭제하지 못했습니다.", "BACKUP_CLEANUP_FAILED", error);
             }
         });
     }
@@ -255,6 +511,8 @@ public class ItrFolderPickerPlugin extends Plugin {
         }
         executor.execute(() -> {
             staged.remove(sessionId);
+            usbSessions.remove(sessionId);
+            sessionBackups.remove(sessionId);
             if (deleteRecursively(sessionDirectory(sessionId))) {
                 call.resolve();
             } else {
@@ -265,28 +523,37 @@ public class ItrFolderPickerPlugin extends Plugin {
 
     @Override
     protected void handleOnDestroy() {
+        folderSession = UUID.randomUUID().toString();
         usb.close();
         executor.shutdownNow();
     }
 
-    private JSObject stageFolder(Uri treeUri, String usbType) throws Exception {
+    private JSObject stageFolder(PluginCall call, Uri treeUri, String usbType, String usbName) throws Exception {
         ContentResolver resolver = getContext().getContentResolver();
+        String owner = call.getString("folderSession");
+        UsbCleanup cleanup = usb.cleanupFor(treeUri, usbName, () -> folderSession.equals(owner));
         String rootId = DocumentsContract.getTreeDocumentId(treeUri);
         Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
         String rootName = cleanSegment(readDisplayName(resolver, rootUri));
         if (rootName.isEmpty()) rootName = "USB";
 
         List<SourceFile> sources = new ArrayList<>();
-        String suffix = usbType == null ? ".txt" : extension(usbType);
+        String suffix = extension(usbType);
+        if (suffix == null) throw new IOException("운행기록장치 설정을 확인해주세요.");
         // A drive can also be labelled DATA. At a volume root, enter the DATA folder only.
-        boolean findData = "ITR_100L".equals(usbType) && (rootId.endsWith(":") || !"DATA".equalsIgnoreCase(rootName));
+        boolean findData = "ITR_100L".equals(usbType) && (usbName != null || cleanup != null)
+            && (rootId.endsWith(":") || !"DATA".equalsIgnoreCase(rootName));
         collectFiles(resolver, treeUri, rootId, rootName, "", 0, new HashSet<>(), sources, suffix, findData);
         if (sources.isEmpty()) {
             throw new IOException(".txt".equals(suffix) ? "TXT 운행기록을 찾지 못했습니다. DATA 폴더를 선택해주세요."
                 : "선택한 폴더에서 " + suffix.toUpperCase(Locale.ROOT) + " 운행기록을 찾지 못했습니다");
         }
         sources.sort(Comparator.comparing(source -> source.relativePath));
+        return stageFiles(call, sources, suffix, cleanup);
+    }
 
+    private JSObject stageFiles(PluginCall call, List<SourceFile> sources, String suffix, UsbCleanup cleanup) throws Exception {
+        ContentResolver resolver = getContext().getContentResolver();
         String sessionId = UUID.randomUUID().toString();
         File session = sessionDirectory(sessionId);
         File filesDirectory = new File(session, "files");
@@ -298,18 +565,20 @@ public class ItrFolderPickerPlugin extends Plugin {
         byte[] buffer = new byte[64 * 1024];
         try {
             for (SourceFile source : sources) {
+                if (!current(call)) throw new IOException("파일 선택이 취소되었습니다.");
                 String fileId = UUID.randomUUID().toString();
                 File destination = new File(filesDirectory, fileId + suffix);
                 MessageDigest digest = RecordZip.sha256();
                 long copiedBytes;
                 try (InputStream input = resolver.openInputStream(source.uri); FileOutputStream output = new FileOutputStream(destination)) {
                     if (input == null) throw new IOException("운행기록 파일을 열 수 없습니다");
-                    copiedBytes = RecordZip.copy(input, output, digest, buffer, RecordZip.MAX_BYTES - totalBytes);
+                    copiedBytes = RecordZip.copy(input, output, digest, buffer, RecordZip.MAX_BYTES - totalBytes, () -> current(call));
                 }
                 if (source.size >= 0 && copiedBytes != source.size) throw new IOException("USB에서 파일을 끝까지 읽을 수 없습니다");
                 totalBytes += copiedBytes;
                 String sha256 = RecordZip.hex(digest);
                 sessionFiles.put(fileId, new RecordZip.Source(destination, source.name, sha256));
+                if (cleanup != null) cleanup.add(fileId, DocumentsContract.getDocumentId(source.uri), copiedBytes, sha256);
 
                 JSObject file = new JSObject();
                 file.put("fileId", fileId);
@@ -327,7 +596,9 @@ public class ItrFolderPickerPlugin extends Plugin {
         }
 
         staged.put(sessionId, sessionFiles);
+        if (cleanup != null) usbSessions.put(sessionId, cleanup);
         JSObject selection = new JSObject();
+        selection.put("usbCleanupAvailable", cleanup != null);
         selection.put("sessionId", sessionId);
         selection.put("files", files);
         return selection;
