@@ -1047,6 +1047,73 @@ test("GNC-2000의 MASTER와 CASPOM D20은 원본 이름을 유지해 하나의 W
   assert.equal(agent.submitted[0].mode, "VALIDATE_ONLY");
 });
 
+const gncTxtName = "20260101-가상00가0000-S-01-0000000.txt";
+const gncTxtBytes = Buffer.from("############GNC-2000\xb0\xa1\r\n", "latin1");
+
+test("GNC 표준 TXT ZIP은 이름과 바이트를 유지해 한 건의 GNC 작업으로 전달", async (context) => {
+  const { upload, uploads, dispatch, agent } = await usbFixture(context, "GNC_2000");
+  const second = "20260102-가상00가0000-S-02-0123456.TXT";
+  const send = (files: Record<string, Buffer>) => upload("GNC.zip", zipSync(files), { archive: "gnc" });
+  const result = await send({ [second.normalize("NFD")]: gncTxtBytes, [gncTxtName]: gncTxtBytes });
+  assert.equal(result.statusCode, 202, result.body);
+  const { id, deviceType, originalFileName, fileCount } = result.json();
+  assert.equal(deviceType, "GNC_2000");
+  assert.equal(originalFileName, "GNC-2000 (2개 TXT)");
+  assert.equal(fileCount, 2);
+  assert.equal((await send({ [gncTxtName]: gncTxtBytes, [second]: gncTxtBytes })).statusCode, 200);
+  assert.deepEqual(await readdir(uploads), [id]);
+  const archive = gunzipSync(await readFile(path.join(uploads, id, "source.tar.gz")));
+  const manifest = JSON.parse(archive.subarray(512, archive.indexOf(0, 512)).toString("utf8"));
+  assert.deepEqual(manifest.files.map((f: { fileName: string; archiveName: string }) => [f.fileName, f.archiveName]),
+    [[gncTxtName, "files/000001.txt"], [second, "files/000002.txt"]]);
+  assert.ok(archive.includes(gncTxtBytes));
+  await dispatch();
+  assert.equal(agent.uploaded.length, 0);
+  assert.equal(agent.uploadedItrArchives.length, 1);
+  assert.equal(agent.uploadedItrArchives[0].remoteFileName, `${id}.tar.gz`);
+  assert.equal(agent.submitted.length, 1);
+  assert.equal(agent.submitted[0].deviceType, "GNC_2000");
+  assert.equal(agent.submitted[0].mode, "VALIDATE_ONLY");
+});
+
+test("GNC TXT 한 개도 ZIP으로만 접수하고 비표준 파일과 혼합 압축은 거부", async (context) => {
+  const { upload, uploads } = await usbFixture(context, "GNC_2000");
+  const send = (files: Record<string, Buffer>) => upload("GNC.zip", zipSync(files), { archive: "gnc" });
+  const valid = { [gncTxtName]: gncTxtBytes };
+  assert.equal((await upload(gncTxtName, gncTxtBytes)).statusCode, 400);
+  assert.equal((await upload("DATA.zip", zipSync(valid))).statusCode, 409);
+  const invalidFiles: Record<string, Buffer>[] = [
+    { "기타.txt": gncTxtBytes },
+    { ["성공/" + gncTxtName]: gncTxtBytes },
+    { [gncTxtName]: Buffer.from("############OTHER-00") },
+    { [gncTxtName]: gncTxtBytes.subarray(0, 19) },
+    { "MASTER.D20": gncTxtBytes, ...valid },
+    { ...valid, "test.d20": gncTxtBytes },
+    { ...valid, "분석.xlsx": gncTxtBytes },
+  ];
+  for (const invalid of invalidFiles) {
+    const result = await send(invalid);
+    assert.equal(result.statusCode, 400, result.body);
+    assert.deepEqual(await readdir(uploads), []);
+  }
+  const result = await send(valid);
+  assert.equal(result.statusCode, 202, result.body);
+  assert.equal(result.json().fileCount, 1);
+});
+
+test("GNC 오류 보고는 숫자 폴더가 있는 표준 TXT 백업도 검사", async (context) => {
+  const sent: number[] = [];
+  const { report, reports } = await usbFixture(context, "GNC_2000", {
+    async sendReport(info) { sent.push(info.fileCount); },
+  });
+  assert.equal((await report(zipSync({ [gncTxtName]: Buffer.from("not GNC") }))).statusCode, 400);
+  assert.equal((await report(zipSync({ [gncTxtName]: gncTxtBytes, "other.d20": gncTxtBytes }))).statusCode, 400);
+  const valid = zipSync({ ["1/" + gncTxtName]: gncTxtBytes, ["2/" + gncTxtName]: gncTxtBytes });
+  assert.equal((await report(valid)).statusCode, 201);
+  assert.deepEqual(sent, [2]);
+  assert.deepEqual(await readdir(reports), []);
+});
+
 test("ECO DTR 재요청 시 같은 작업을 반환하고 D20 제출을 거부", async (context) => {
   const { upload } = await usbFixture(context, "ECO_DTG_1000");
   const sample = Buffer.from("DTR-contents");

@@ -42,6 +42,7 @@ export default function App() {
   const [storageHelp, setStorageHelp] = useState(false);
   const [failedUpload, setFailedUpload] = useState<UploadFailure | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const folderInput = useRef<HTMLInputElement>(null);
   const busy = useRef(false);
   const activeImport = useRef<AbortController | null>(null);
   const pendingUsb = useRef(false);
@@ -51,7 +52,7 @@ export default function App() {
   const activeAccount = accounts.find(item => item.id === settings?.defaultAccountId) ?? accounts[0];
   const isItr = activeAccount?.deviceType === "ITR_100L";
   const isGnc = activeAccount?.deviceType === "GNC_2000";
-  const nativeItrPicker = isItr && usesNativeItrFolderPicker();
+  const nativeFolderPicker = usesNativeItrFolderPicker();
 
   const clearSession = useCallback(async (reason = "", revoke?: Promise<void>) => {
     setSettings(null);
@@ -455,8 +456,21 @@ export default function App() {
     );
   }
 
-  const inputLabel = isItr ? "DATA 폴더" : isGnc ? "D20 파일" : "DTR 파일";
+  const folderLabel = isItr ? "DATA 폴더 직접 선택해 보내기" : "USB 폴더 선택해 보내기";
+  const fileLabel = isGnc ? "TXT 또는 D20 파일 직접 선택해 보내기" : "DTR 파일 직접 선택해 보내기";
   const modeLabel = settings.transmitEnabled ? "공단 전송" : "검사 전용";
+  function selectFiles() {
+    if (isAndroid) void runImport("files");
+    else fileInput.current?.click();
+  }
+  function selectFolder() {
+    if (nativeFolderPicker) void runImport("folder");
+    else folderInput.current?.click();
+  }
+  function importSelection(input: HTMLInputElement) {
+    const files = takeSelectedFiles(input);
+    if (files.length) void runImport(files);
+  }
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -509,26 +523,27 @@ export default function App() {
                   {isAndroid && settings.autoCleanUsb && <strong className="warning-copy">USB 자동 초기화가 켜져 있어요. 서버 접수 후 USB에서 해당 원본을 삭제합니다.</strong>}
                 </div>
                 <EmptyState icon="↑"
-                  title={isAndroid ? "운행기록 USB를 꽂아주세요" : (isItr ? "DATA 폴더를" : inputLabel + "을") + " 선택해주세요"}
-                  description={isAndroid
-                    ? `처음 연결할 때 USB의 ${isItr ? "DATA 폴더" : inputLabel + "이 있는 폴더"} 접근을 허용하세요. 이후 연결하면 자동으로 보냅니다.`
-                    : "선택한 기록을 기기에 백업한 후 바로 보냅니다. 완료 안내가 나올 때까지 저장장치를 연결해 두세요."}
+                  title={isAndroid ? "운행기록 USB를 꽂아주세요" : (isItr ? "DATA 폴더를" : isGnc ? "GNC-2000 기록을" : "DTR 파일을") + " 선택해주세요"}
+                  description={isGnc
+                    ? "USB 폴더를 선택하면 ‘성공’과 ‘오류’ 등 하위 폴더의 공단 TXT까지 기기에서 압축해 보냅니다. D20은 따로 선택해주세요."
+                    : isAndroid
+                      ? `처음 연결할 때 USB의 ${isItr ? "DATA 폴더" : "DTR 파일이 있는 폴더"} 접근을 허용하세요. 이후 연결하면 자동으로 보냅니다.`
+                      : "선택한 기록을 기기에 백업한 후 바로 보냅니다. 완료 안내가 나올 때까지 저장장치를 연결해 두세요."}
                 >
-                  <button className={isAndroid ? "secondary-button" : "primary-button"} onClick={() => {
-                    if (nativeItrPicker) void runImport("folder");
-                    else if (isAndroid) void runImport("files");
-                    else fileInput.current?.click();
-                  }}>{inputLabel} 직접 선택해 보내기</button>
-                  {isAndroid && !isItr && <button className="text-button" onClick={() => void runImport("folder")}>USB 폴더 선택해 보내기</button>}
+                  <button className={isAndroid ? "secondary-button" : "primary-button"} onClick={isItr || isGnc ? selectFolder : selectFiles}>
+                    {isItr || isGnc ? folderLabel : fileLabel}
+                  </button>
+                  {isGnc && <button className="text-button" onClick={selectFiles}>{fileLabel}</button>}
+                  {isAndroid && !isItr && !isGnc && <button className="text-button" onClick={selectFolder}>{folderLabel}</button>}
                 </EmptyState>
-                <input ref={fileInput} className="visually-hidden" type="file" multiple
-                  {...(isItr && !nativeItrPicker ? { webkitdirectory: "", directory: "" } : {})}
-                  accept={isItr ? ".TXT,.txt,text/plain" : isGnc ? ".D20,.d20,application/octet-stream" : ".DTR,.dtr,application/octet-stream"}
-                  onChange={event => {
-                    const files = takeSelectedFiles(event.currentTarget);
-                    if (files.length) void runImport(files);
-                  }}
-                />
+                {!isAndroid && !isItr && <input ref={fileInput} className="visually-hidden" type="file" multiple
+                  accept={isGnc ? ".TXT,.txt,.D20,.d20,text/plain,application/octet-stream" : ".DTR,.dtr,application/octet-stream"}
+                  onChange={event => importSelection(event.currentTarget)}
+                />}
+                {!nativeFolderPicker && (isItr || isGnc) && <input ref={folderInput} className="visually-hidden" type="file" multiple
+                  {...{ webkitdirectory: "", directory: "" }}
+                  onChange={event => importSelection(event.currentTarget)}
+                />}
               </>
             )}
             <AdSlot onError={caught => setError(messageOf(caught))} />
@@ -870,7 +885,7 @@ function AccountForm({ settings, currentAccount, onAccount, onError }: {
       <label>표시 이름<input name="alias" defaultValue={currentAccount?.alias ?? ""} placeholder="예: 내 트럭" required /></label>
       <label>공단 아이디<input name="etasUser" autoCapitalize="none" placeholder={currentAccount?.etasUser ?? ""} required /></label>
       <label>공단 비밀번호<input name="etasPassword" type="password" autoComplete="new-password" required /></label>
-      <label>운행기록장치<select name="deviceType" defaultValue={currentAccount?.deviceType ?? "ECO_DTG_1000"}><option value="ECO_DTG_1000">ECO DTG-1000 (DTR)</option><option value="ITR_100L">ITR-100L (TXT)</option><option value="GNC_2000">GNC-2000 (D20)</option></select></label>
+      <label>운행기록장치<select name="deviceType" defaultValue={currentAccount?.deviceType ?? "ECO_DTG_1000"}><option value="ECO_DTG_1000">ECO DTG-1000 (DTR)</option><option value="ITR_100L">ITR-100L (TXT)</option><option value="GNC_2000">GNC-2000 (공단 TXT, D20)</option></select></label>
       <div className="form-actions"><button type="button" className="text-button" onClick={() => setOpen(false)}>취소</button><button className="primary-button compact" disabled={busy}>{busy ? "저장 중..." : currentAccount ? "변경 저장" : "계정 저장"}</button></div>
       <p className="privacy-copy">비밀번호는 서버로 바로 전송되며 이 휴대폰에는 저장하지 않습니다.</p>
     </form>

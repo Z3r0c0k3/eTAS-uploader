@@ -133,6 +133,10 @@ public class ItrFolderPickerPlugin extends Plugin {
         }
     }
 
+    private static String recordLabel(String suffix) {
+        return RecordZip.Format.GNC_2000.extension.equals(suffix) ? "GNC-2000 공단 TXT 또는 D20" : suffix.toUpperCase(Locale.ROOT);
+    }
+
     // Capacitor stores a single lastPluginCallId for all activity callbacks of
     // this plugin. Keep that slot reserved until the old chooser actually returns,
     // even if a logout invalidates the call and another user signs in meanwhile.
@@ -213,8 +217,8 @@ public class ItrFolderPickerPlugin extends Plugin {
                     try (Cursor row = getContext().getContentResolver().query(uri, columns, null, null, null)) {
                         if (row == null || !row.moveToFirst()) throw new IOException("선택한 파일을 확인할 수 없습니다.");
                         String name = cleanSegment(row.getString(row.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME)));
-                        if (name.startsWith(".") || !name.toLowerCase(Locale.ROOT).endsWith(suffix)) {
-                            throw new IOException(suffix.toUpperCase(Locale.ROOT) + " 운행기록 파일을 선택해주세요.");
+                        if (RecordZip.matchingExtension(suffix, name) == null) {
+                            throw new IOException(recordLabel(suffix) + " 운행기록 파일을 선택해주세요.");
                         }
                         int size = row.getColumnIndex(OpenableColumns.SIZE);
                         long bytes = size < 0 || row.isNull(size) ? -1 : row.getLong(size);
@@ -546,13 +550,16 @@ public class ItrFolderPickerPlugin extends Plugin {
         collectFiles(resolver, treeUri, rootId, rootName, "", 0, new HashSet<>(), sources, suffix, findData);
         if (sources.isEmpty()) {
             throw new IOException(".txt".equals(suffix) ? "TXT 운행기록을 찾지 못했습니다. DATA 폴더를 선택해주세요."
-                : "선택한 폴더에서 " + suffix.toUpperCase(Locale.ROOT) + " 운행기록을 찾지 못했습니다");
+                : "선택한 폴더에서 " + recordLabel(suffix) + " 운행기록을 찾지 못했습니다");
         }
         sources.sort(Comparator.comparing(source -> source.relativePath));
         return stageFiles(call, sources, suffix, cleanup);
     }
 
-    private JSObject stageFiles(PluginCall call, List<SourceFile> sources, String suffix, UsbCleanup cleanup) throws Exception {
+    private JSObject stageFiles(PluginCall call, List<SourceFile> sources, String deviceExtension, UsbCleanup cleanup) throws Exception {
+        String suffix = RecordZip.batchExtension(deviceExtension, sources, source -> source.name);
+        if (suffix == null) throw new IOException("GNC-2000 공단 TXT와 D20은 따로 선택해주세요.");
+        boolean gncText = RecordZip.Format.GNC_2000.extension.equals(deviceExtension) && ".txt".equals(suffix);
         ContentResolver resolver = getContext().getContentResolver();
         String sessionId = UUID.randomUUID().toString();
         File session = sessionDirectory(sessionId);
@@ -572,7 +579,8 @@ public class ItrFolderPickerPlugin extends Plugin {
                 long copiedBytes;
                 try (InputStream input = resolver.openInputStream(source.uri); FileOutputStream output = new FileOutputStream(destination)) {
                     if (input == null) throw new IOException("운행기록 파일을 열 수 없습니다");
-                    copiedBytes = RecordZip.copy(input, output, digest, buffer, RecordZip.MAX_BYTES - totalBytes, () -> current(call));
+                    InputStream contents = gncText ? RecordZip.checkedGncText(input) : input;
+                    copiedBytes = RecordZip.copy(contents, output, digest, buffer, RecordZip.MAX_BYTES - totalBytes, () -> current(call));
                 }
                 if (source.size >= 0 && copiedBytes != source.size) throw new IOException("USB에서 파일을 끝까지 읽을 수 없습니다");
                 totalBytes += copiedBytes;
@@ -646,7 +654,7 @@ public class ItrFolderPickerPlugin extends Plugin {
                 if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)) {
                     if (findData && !name.equalsIgnoreCase("DATA")) continue;
                     collectFiles(resolver, treeUri, childId, rootName, nextPath, depth + 1, visitedDirectories, sources, suffix, false);
-                } else if (!findData && name.toLowerCase(Locale.ROOT).endsWith(suffix)) {
+                } else if (!findData && RecordZip.matchingExtension(suffix, name) != null) {
                     if (sources.size() >= RecordZip.MAX_FILES) throw new IOException("운행기록 파일이 2,000개를 초과합니다");
                     Uri documentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childId);
                     long size = sizeIndex < 0 || cursor.isNull(sizeIndex) ? -1 : cursor.getLong(sizeIndex);

@@ -89,3 +89,30 @@ it("Android는 중복을 제외한 파일 ID로 압축하고 앱 캐시의 ZIP �
   expect(posted.name).toBe("DATA.zip");
   expect(new Uint8Array(await posted.arrayBuffer())).toEqual(zip);
 });
+
+it("Android에서 GNC 공단 TXT 한 개도 기기에서 압축해 GNC 묶음으로 접수한다", async () => {
+  const name = "20260101-테스트-S-01-0000000.txt";
+  const records = candidatesFromNativeItr({
+    sessionId: "usb",
+    files: [{ name, relativePath: "USB/성공/" + name, size: 100, fileId: "one", lastModified: 1, sha256: "a".repeat(64) }],
+  }, "GNC_2000");
+  backupSession.mockResolvedValue({ backupId: "backup", size: 4 });
+  createZip.mockResolvedValue({ uri: "file:///cache/GNC.zip", size: 4, fileCount: 1 });
+  const request = vi.fn()
+    .mockResolvedValueOnce(new Response(new Uint8Array([80, 75, 3, 4])))
+    .mockResolvedValueOnce(Response.json({ id: "request", state: "RECEIVED" }));
+  vi.stubGlobal("fetch", request);
+  await uploadRecords(
+    { serverUrl: "https://etas.example", deviceName: "driver", defaultAccountId: "car", token: "local", transmitEnabled: false },
+    { id: "car", alias: "car", etasUser: "local", createdAt: "", updatedAt: "revision", deviceType: "GNC_2000" },
+    records, vi.fn(),
+  );
+  expect(backupSession).toHaveBeenCalledBefore(createZip);
+  expect(createZip).toHaveBeenCalledWith({ sessionId: "usb", fileIds: ["one"], deviceType: "GNC_2000" });
+  expect(request).toHaveBeenCalledTimes(2);
+  expect(request.mock.calls[0][0]).toBe("https://localhost/_capacitor_file_/cache/GNC.zip");
+  const [url, init] = request.mock.calls[1];
+  expect(url).toBe("https://etas.example/v1/gnc-archives");
+  expect(init.body.get("file").name).toBe("GNC.zip");
+  expect(init.body.get("mode")).toBe("VALIDATE_ONLY");
+});

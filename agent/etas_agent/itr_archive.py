@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
 import os
 import shutil
 import tarfile
@@ -19,10 +20,10 @@ class ItrArchivePreparer:
 
     def __init__(self, config: AgentConfig, *, gnc: bool = False) -> None:
         self.config = config
-        self.suffix = ".d20" if gnc else ".txt"
+        self.gnc = gnc
 
     def prepare(self, job_id: str, archive_path: Path) -> ConversionResult:
-        stage_dir = self.config.state_dir / "work" / validate_job_id(job_id) / ("gnc-input" if self.suffix == ".d20" else "itr")
+        stage_dir = self.config.state_dir / "work" / validate_job_id(job_id) / ("gnc-input" if self.gnc else "itr")
         stage_dir.mkdir(parents=True, exist_ok=False)
         try:
             outputs = self._extract(archive_path, stage_dir)
@@ -60,6 +61,8 @@ class ItrArchivePreparer:
             seen_names: set[str] = set()
             outputs: list[OutputFile] = []
             total_size = 0
+            # The first GNC manifest entry fixes the format for the entire batch.
+            suffix = None if self.gnc else ".txt"
             for item in items:
                 if not isinstance(item, dict):
                     raise ValueError("운행기록 파일 매니페스트 항목이 올바르지 않습니다")
@@ -71,7 +74,11 @@ class ItrArchivePreparer:
                     raise ValueError("운행기록 압축 내부 경로가 올바르지 않습니다")
                 if Path(archive_name).as_posix() != archive_name or ".." in Path(archive_name).parts:
                     raise ValueError("운행기록 압축 내부 경로가 안전하지 않습니다")
-                self.validate_file_name(file_name, self.suffix)
+                if suffix is None:
+                    suffix = Path(archive_name).suffix
+                    if suffix not in (".d20", ".txt"):
+                        raise ValueError("GNC-2000 묶음에는 D20 또는 TXT 파일이 필요합니다")
+                self.validate_file_name(file_name, suffix)
                 name_key = file_name.casefold()
                 if name_key in seen_names:
                     raise ValueError(f"중복된 운행기록 파일명입니다: {file_name}")
@@ -80,7 +87,7 @@ class ItrArchivePreparer:
                     raise ValueError(f"운행기록 크기가 올바르지 않습니다: {file_name}")
                 if len(expected_sha256) != 64 or any(ch not in "0123456789abcdef" for ch in expected_sha256):
                     raise ValueError(f"운행기록 SHA-256이 올바르지 않습니다: {file_name}")
-                if archive_name in expected_names or not archive_name.endswith(self.suffix):
+                if archive_name in expected_names or not archive_name.endswith(suffix):
                     raise ValueError("압축 항목 이름이 올바르지 않습니다")
                 member = members.get(archive_name)
                 if member is None or not member.isfile() or member.size != expected_size:
@@ -98,6 +105,9 @@ class ItrArchivePreparer:
                 digest = hashlib.sha256()
                 with temporary.open("xb") as output:
                     while chunk := source.read(1024 * 1024):
+                        if self.gnc and suffix == ".txt" and output.tell() == 0:
+                            if not chunk.startswith(b"############GNC-2000"):
+                                raise ValueError("GNC-2000 TXT 헤더가 올바르지 않습니다")
                         output.write(chunk)
                         digest.update(chunk)
                     output.flush()
@@ -121,8 +131,10 @@ class ItrArchivePreparer:
 
     @staticmethod
     def validate_file_name(file_name: str, suffix: str) -> None:
-        if (not file_name or PureWindowsPath(file_name).name != file_name
-                or PureWindowsPath(file_name).is_reserved()
+        windows_path = PureWindowsPath(file_name)
+        # Python 3.11–3.12 use pathlib. Python 3.15 removed its is_reserved method.
+        reserved = ntpath.isreserved(file_name) if hasattr(ntpath, "isreserved") else windows_path.is_reserved()
+        if (not file_name or windows_path.name != file_name or reserved
                 or Path(file_name).suffix.casefold() != suffix):
             raise ValueError(f"경로가 없는 {suffix} 파일명이 필요합니다")
         if any(ord(ch) < 32 or ch in '<>:"/\\|?*' for ch in file_name):

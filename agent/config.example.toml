@@ -13,7 +13,7 @@ converted_dir = "C:\\eTAS"
 state_dir = "C:\\DTR_file\\.agent"
 # desktop_dir, dtr_shortcut, etas_shortcut은 현재 Windows 사용자의 바탕화면을 기준으로 자동 설정한다.
 dtr_executable = "C:\\DTR2Txt.exe"
-# GNC-2000 작업 사용 시에만 설치가 필요합니다.
+# GNC-2000 D20 원본을 변환할 때만 설치가 필요합니다.
 gnc_executable = 'C:\GNC-2000_변환프로그램_Ver1.0.35\그린코어교통안전공단변환프로그램2000.exe'
 # result_html_path는 현재 사용자의 LOCALAPPDATA에서 자동으로 찾는다.
 
@@ -28,7 +28,7 @@ capture_result_link = true
 poll_seconds = 0.5
 
 [privacy]
-# 서버에서 받은 DTR/D20/ITR 원본은 성공·실패와 관계없이 작업 종료 후 삭제한다.
+# 서버에서 받은 DTR/D20 원본과 운행기록 묶음은 성공·실패와 관계없이 작업 종료 후 삭제한다.
 delete_inputs_after_job = true
 # 전송 뒤 작업 요청이 오지 않은 고아 파일과 비정상 종료 원본도 최대 7일 뒤 삭제한다.
 input_retention_days = 7

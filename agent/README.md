@@ -4,7 +4,8 @@
 
 - ECO DTG-1000은 `C:\DTR_file`의 DTR을 DTR2Txt로 변환한다. `C:\eTAS`에 새로 생긴 TXT만 작업별 폴더로 복사한다. 이 공용 출력 디렉터리는 ECO 작업 후 루트의 파일을 삭제하므로 전용으로 유지한다.
 - ITR-100L은 앱에서 평탄화한 `DATA.zip`을 서버에서 검증 후 매니페스트가 있는 `tar.gz`로 받아 `C:\ITR_file`에 저장한다. 파일명, 크기, SHA-256을 확인하고 TXT만 작업별 폴더에 푼다.
-- GNC-2000은 `C:\DTR_file`의 단일 D20 또는 `C:\ITR_file`의 D20 묶음을 받는다. 원래 이름을 복원하고 전용 프로그램 복사본에서 한 번에 변환한다. 해당 작업의 `교통안전공단표준배열출력`에서 새로 생성된 TXT만 사용한다. [분석 결과와 실차 검증 절차](../docs/08-gnc-2000-analysis.md)를 참고한다.
+- GNC-2000의 표준 TXT는 한 개여도 묶음으로 `C:\ITR_file`에 받는다. 파일명, 크기, SHA-256과 각 파일의 `############GNC-2000` 헤더를 확인한 뒤 원본 TXT를 eTASClient에 바로 전달한다. D20과 TXT가 섞인 묶음은 거부한다.
+- GNC-2000의 D20은 `C:\DTR_file`의 단일 파일 또는 `C:\ITR_file`의 묶음으로 받는다. 원래 이름을 복원하고 전용 프로그램 복사본에서 한 번에 변환한다. 해당 작업의 `교통안전공단표준배열출력`에서 새로 생성된 TXT만 사용한다. [분석 결과와 실차 검증 절차](../docs/08-gnc-2000-analysis.md)를 참고한다.
 
 eTASClient에 로그인하고 작업별 폴더의 TXT 전체를 선택한다. `VALIDATE_ONLY`는 전송 직전까지, `TRANSMIT`은 실제 전송과 결과 집계까지 수행한다. 기존 운영 기준에 따라 전송 성공 건수가 10건 미만이면 에이전트가 실패로 기록한다. 공단 결과 조회에 필요한 폼을 읽으려면 기존 `config.toml`의 `[ui]`에서 `capture_result_link = true`로 설정한다. 새 설정의 기본값은 켜짐이다.
 
@@ -17,7 +18,7 @@ eTASClient에 로그인하고 작업별 폴더의 TXT 전체를 선택한다. `V
 - 입력: `C:\DTR_file`
 - ITR·GNC 묶음 입력: `C:\ITR_file`
 - 변환 결과: `C:\eTAS`
-- GNC 작업 시 `[paths] gnc_executable`과 제조사 VB6 런타임·OCX 설치를 확인한다. 기본값은 [config.example.toml](config.example.toml)에 있다.
+- GNC-2000 D20 변환에만 `[paths] gnc_executable`과 제조사 VB6 런타임·OCX 설치가 필요하다. 기본값은 [config.example.toml](config.example.toml)에 있다.
 - ECO 변환기: **`C:\DTR2Txt.exe`**
 - 바탕화면: `DTR2Txt.lnk`, `ETASClient.lnk`
 - DTR2Txt 바로가기의 `시작 위치`는 `C:\`
@@ -71,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File .\verify_startup.ps1
 
 - `SubmitJob`: 작업 접수. 같은 `job_id`는 재실행하지 않고 기존 상태를 반환한다.
 - `UploadDtr`: 첫 청크에 메타데이터, 이후 파일 데이터를 받아 `C:\DTR_file`에 안전하게 저장한다.
-- `UploadItrArchive`: 서버가 만든 ITR TXT 묶음을 `C:\ITR_file`에 안전하게 저장한다.
+- `UploadItrArchive`: 서버가 만든 ITR TXT 또는 GNC TXT·D20 묶음을 `C:\ITR_file`에 안전하게 저장한다.
 - `GetJob`: 상태 조회.
 - `Health`: 에이전트 생존 확인.
 

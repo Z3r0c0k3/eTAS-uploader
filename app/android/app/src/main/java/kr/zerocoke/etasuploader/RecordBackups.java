@@ -44,12 +44,13 @@ final class RecordBackups {
 
     // Only a full, flat backup may double as the submission ZIP.
     static boolean canReuse(List<RecordZip.Source> sources, RecordZip.Format format) {
+        if (RecordZip.batchExtension(format.extension, sources, source -> source.name) == null) return false;
         Set<String> names = new HashSet<>();
         for (RecordZip.Source source : sources) {
             String key = source.name.toLowerCase(Locale.ROOT);
-            if (!key.endsWith(format.extension) || !names.add(key)) return false;
+            if (!names.add(key)) return false;
         }
-        return !names.isEmpty();
+        return true;
     }
 
     Snapshot save(List<RecordZip.Source> sources) throws IOException {

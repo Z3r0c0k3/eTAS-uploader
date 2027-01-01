@@ -2,6 +2,7 @@ import { Zip, ZipDeflate } from "fflate";
 import packageMetadata from "../package.json";
 import { ApiError, checkCancelled, submitRecords } from "./api";
 import { saveWebBackup, type RecordBackup } from "./backup";
+import { gncRecordExtension } from "./files";
 import { isAndroid, ItrFolderPicker, materializeCandidate, stagedFile } from "./native-itr-folder";
 import type { Account, AppSettings, FileCandidate, Receipt, UploadErrorInfo } from "./types";
 
@@ -23,15 +24,27 @@ async function retry<T>(action: () => Promise<T>, signal?: AbortSignal) {
   }
 }
 
+const GNC_TXT_HEADER = "############GNC-2000";
+
+function recordExtension(files: FileCandidate[], deviceType: Account["deviceType"]) {
+  if (deviceType === "ITR_100L") return ".txt";
+  if (deviceType === "ECO_DTG_1000") return ".dtr";
+  const extension = gncRecordExtension(files[0].name);
+  if (!extension || files.some(file => gncRecordExtension(file.name) !== extension)) {
+    throw new Error("GNC-2000 공단 TXT와 D20은 따로 선택해주세요.");
+  }
+  return extension;
+}
+
 // The digest is independent of USB traversal order, compression library, timestamps and subdirectories.
 export async function packageRecords(
   files: FileCandidate[], deviceType: Account["deviceType"], signal?: AbortSignal, indexed = false,
 ) {
-  const suffix = deviceType === "ITR_100L" ? ".txt" : deviceType === "GNC_2000" ? ".d20" : ".dtr";
   const archiveName = deviceType === "ITR_100L" ? "DATA.zip" : deviceType === "GNC_2000" ? "GNC.zip" : "records.zip";
   if (!files.length || files.length > 2000 || files.reduce((sum, file) => sum + file.size, 0) > 512 * 1024 ** 2) {
     throw new Error("운행기록은 1~2,000개, 총 512MB까지 보낼 수 있습니다.");
   }
+  const suffix = recordExtension(files, deviceType);
   const sessionId = files[0].native?.sessionId;
   const native = isAndroid && sessionId && deviceType !== "ECO_DTG_1000"
     && files.every(f => f.native?.sessionId === sessionId && f.native.sha256);
@@ -52,6 +65,11 @@ export async function packageRecords(
     }
     const bytes = native ? undefined : await (await materializeCandidate(item, signal)).arrayBuffer();
     if (bytes && bytes.byteLength !== item.size) throw new Error("운행기록 파일 크기가 달라졌습니다.");
+    // Android checks this prefix while staging. Keep the original encoded bytes for the ZIP.
+    if (bytes && deviceType === "GNC_2000" && suffix === ".txt"
+        && new TextDecoder().decode(bytes.slice(0, GNC_TXT_HEADER.length)) !== GNC_TXT_HEADER) {
+      throw new Error("GNC-2000 공단 TXT의 헤더가 올바르지 않습니다. 원본 파일을 확인해주세요.");
+    }
     const hash = bytes ? await digest(bytes) : item.native!.sha256!;
     checkCancelled(signal);
     const entryName = indexed ? (index + 1) + "/" + name : name;
@@ -124,7 +142,7 @@ export async function uploadRecords(
   if (invalid) throw new Error(invalid.name + " · " + invalid.message);
   const { deviceType } = account;
   const mode = settings.transmitEnabled ? "TRANSMIT" : "VALIDATE_ONLY";
-  const archive = deviceType === "ITR_100L" || (deviceType === "GNC_2000" && records.length > 1);
+  const archive = recordExtension(records, deviceType) === ".txt" || (deviceType === "GNC_2000" && records.length > 1);
   const route = !archive ? "submissions" : deviceType === "ITR_100L" ? "itr-archives" : "gnc-archives";
   const send = async (file: File, key: string) => {
     const { httpStatus, ...receipt } = await retry(() => submitRecords(

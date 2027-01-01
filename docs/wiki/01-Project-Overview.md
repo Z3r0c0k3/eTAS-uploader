@@ -8,7 +8,7 @@
 |---|---|---|
 | ECO DTG-1000 | DTR 파일 | DTR2Txt, eTASClient |
 | ITR-100L | DATA 폴더 아래의 TXT | eTASClient |
-| GNC-2000 | D20 파일 한 개 또는 여러 개 | GNC-2000 변환기, eTASClient |
+| GNC-2000 | 공단 TXT 묶음 또는 D20 파일 한 개 이상 | D20만 제조사 변환기를 거치고 공단 TXT는 eTASClient에서 바로 검사 |
 
 제조사 변환기와 공단 프로그램은 운영자가 별도로 준비합니다. 장치 종류는 공단 계정을 연결할 때 선택합니다. 다른 장치로 바꾸면 계정 설정도 확인하세요.
 

@@ -87,6 +87,18 @@ public class RecordBackupsTest {
         }
     }
 
+    @Test public void flatGncTextBackupCanBeSubmittedDirectly() throws Exception {
+        RecordZip.Source txt = source("20260101-가상00가0000-S-01-0000000.txt", "############GNC-2000\r\n1");
+        List<RecordZip.Source> files = Collections.singletonList(txt);
+        assertTrue(RecordBackups.canReuse(files, GNC_2000));
+        assertFalse(RecordBackups.canReuse(Arrays.asList(txt, txt), GNC_2000));
+        assertFalse(RecordBackups.canReuse(Arrays.asList(txt, source("day.d20", "raw")), GNC_2000));
+        assertFalse(RecordBackups.canReuse(Arrays.asList(txt, source("note.txt", "text")), GNC_2000));
+        File output = temp.newFile();
+        RecordZip.create(output, files, GNC_2000);
+        assertArrayEquals(Files.readAllBytes(output.toPath()), Files.readAllBytes(backups.save(files).file.toPath()));
+    }
+
     @Test public void duplicateBasenamesKeepAllOriginalsWithoutOverwriting() throws Exception {
         List<RecordZip.Source> files = Arrays.asList(
             source("trip.TXT", "one"), source("trip.txt", "two"), source("trip.TXT", "one"));

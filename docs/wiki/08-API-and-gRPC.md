@@ -22,7 +22,7 @@
 |---|---|
 | `POST /v1/submissions` | ECO의 DTR 또는 GNC의 단일 D20 |
 | `POST /v1/itr-archives` | ITR TXT를 최상위에 모은 ZIP |
-| `POST /v1/gnc-archives` | GNC D20을 최상위에 모은 ZIP |
+| `POST /v1/gnc-archives` | GNC 공단 TXT 또는 D20을 한 형식씩 최상위에 모은 ZIP |
 
 새 작업은 HTTP 202로 응답하고 같은 키와 같은 입력을 다시 접수하면 기존 작업을 반환합니다. `GET /v1/submissions`와 `GET /v1/submissions/:id`에서 작업 정보를 조회할 수 있습니다. 기존 ITR 분할 전송 방식은 `/v1/itr-batches`에 남아 있습니다.
 

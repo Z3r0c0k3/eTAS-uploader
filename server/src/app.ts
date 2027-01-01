@@ -739,8 +739,7 @@ export async function buildApp(
       const fields = await receiveReport(request, backupPath, config.uploadMaxBytes);
       const deviceType = accountDeviceType(fields.deviceType);
       const mode = submitMode(fields.mode);
-      const extension = deviceType === "ITR_100L" ? ".txt" : deviceType === "GNC_2000" ? ".d20" : ".dtr";
-      const fileCount = await validateReportZip(backupPath, extension, MAX_BATCH_FILES, config.uploadMaxBytes);
+      const fileCount = await validateReportZip(backupPath, deviceType, MAX_BATCH_FILES, config.uploadMaxBytes);
       const backup = await openAsBlob(backupPath, { type: "application/zip" });
       // The token may have been revoked during a large upload.
       authenticateConsented(request, database);
@@ -755,14 +754,14 @@ export async function buildApp(
     return reply.status(201).send({ ok: true, id });
   });
 
-  app.post("/v1/itr-archives", (request, reply) => receiveSubmission(request, reply, ".txt"));
-  app.post("/v1/gnc-archives", (request, reply) => receiveSubmission(request, reply, ".d20"));
+  app.post("/v1/itr-archives", (request, reply) => receiveSubmission(request, reply, "ITR_100L"));
+  app.post("/v1/gnc-archives", (request, reply) => receiveSubmission(request, reply, "GNC_2000"));
   app.post("/v1/submissions", (request, reply) => receiveSubmission(request, reply));
 
   async function receiveSubmission(
     request: FastifyRequest,
     reply: FastifyReply,
-    archiveExtension?: ".txt" | ".d20",
+    archiveDevice?: "ITR_100L" | "GNC_2000",
   ) {
     const device = authenticateConsented(request, database);
     if (!request.isMultipart()) {
@@ -770,8 +769,8 @@ export async function buildApp(
     }
 
     const id = randomUUID();
-    const requiredCode = archiveExtension === ".txt" ? "ITR_ZIP_REQUIRED"
-      : archiveExtension === ".d20" ? "GNC_ZIP_REQUIRED" : "DTR_REQUIRED";
+    const requiredCode = archiveDevice === "ITR_100L" ? "ITR_ZIP_REQUIRED"
+      : archiveDevice === "GNC_2000" ? "GNC_ZIP_REQUIRED" : "DTR_REQUIRED";
     const uploadDir = path.join(config.dataDir, "uploads", id);
     await mkdir(uploadDir, { mode: 0o700 });
     const fields: Record<string, string> = Object.create(null);
@@ -793,9 +792,9 @@ export async function buildApp(
         originalFileName = part.filename.normalize("NFC");
         extension = path.extname(originalFileName).toLowerCase();
         if (!isSafeUploadName(originalFileName) ||
-          (archiveExtension ? extension !== ".zip" : ![".dtr", ".d20"].includes(extension))) {
+          (archiveDevice ? extension !== ".zip" : ![".dtr", ".d20"].includes(extension))) {
           part.file.resume();
-          throw new AppError(400, requiredCode, archiveExtension
+          throw new AppError(400, requiredCode, archiveDevice
             ? "운행기록을 담은 ZIP 파일이 필요합니다"
             : ".DTR 또는 .d20 원본 파일이 필요합니다");
         }
@@ -815,14 +814,13 @@ export async function buildApp(
       if (!account) {
         throw new AppError(404, "ACCOUNT_NOT_FOUND", "선택한 공단 계정을 찾을 수 없습니다");
       }
-      const recordExtension = archiveExtension ?? extension;
-      if (recordExtension === ".txt" && account.deviceType !== "ITR_100L") {
+      if (archiveDevice === "ITR_100L" && account.deviceType !== "ITR_100L") {
         throw new AppError(409, "ITR_ACCOUNT_REQUIRED", "ITR-100L 계정에서만 DATA 폴더를 제출할 수 있습니다");
       }
-      if (recordExtension === ".d20" && account.deviceType !== "GNC_2000") {
-        throw new AppError(409, "GNC_ACCOUNT_REQUIRED", "GNC-2000 계정에서만 D20 파일을 제출할 수 있습니다");
+      if ((archiveDevice === "GNC_2000" || extension === ".d20") && account.deviceType !== "GNC_2000") {
+        throw new AppError(409, "GNC_ACCOUNT_REQUIRED", "GNC-2000 계정에서만 GNC 운행기록을 제출할 수 있습니다");
       }
-      if (recordExtension === ".DTR" && account.deviceType !== "ECO_DTG_1000") {
+      if (extension === ".DTR" && account.deviceType !== "ECO_DTG_1000") {
         throw new AppError(409, "DTR_ACCOUNT_REQUIRED", "ECO DTG-1000 계정에서만 DTR 파일을 제출할 수 있습니다");
       }
       const mode = submitMode(fields.mode);
@@ -831,15 +829,16 @@ export async function buildApp(
         throw new AppError(400, "INVALID_IDEMPOTENCY_KEY", "중복 접수 방지 키가 올바르지 않습니다");
       }
       let fileCount = 1;
-      if (archiveExtension) {
+      if (archiveDevice) {
         const archivePath = path.join(uploadDir, "source.tar.gz");
-        fileCount = await convertRecordZip(
-          storedPath, archivePath, archiveExtension, MAX_BATCH_FILES, config.uploadMaxBytes,
+        const archive = await convertRecordZip(
+          storedPath, archivePath, archiveDevice, MAX_BATCH_FILES, config.uploadMaxBytes,
         );
+        fileCount = archive.count;
         storedPath = archivePath;
         extension = ".tar.gz";
-        originalFileName = archiveExtension === ".d20"
-          ? `GNC-2000 (${fileCount}개 D20)`
+        originalFileName = archiveDevice === "GNC_2000"
+          ? `GNC-2000 (${fileCount}개 ${archive.extension === ".d20" ? "D20" : "TXT"})`
           : `DATA 폴더 (${fileCount}개 TXT)`;
       }
       const file = await stat(storedPath);

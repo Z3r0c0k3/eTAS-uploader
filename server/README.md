@@ -19,7 +19,7 @@ Node.js 22+, TypeScript, Fastify, SQLite로 구현한 백엔드다. Android·iOS
   - 앱 비밀번호는 scrypt 해시로, 공단 비밀번호는 AES-256-GCM 암호문으로 저장
   - API 응답과 로그에 비밀번호 미노출
 - 단일 `.DTR` 또는 `.d20` multipart 접수, 원본 저장, 크기·SHA-256 기록
-- GNC-2000의 여러 D20 원본을 ZIP 한 개로 접수해 Windows에서 함께 변환
+- GNC-2000의 D20 원본 묶음 또는 장치에서 직접 내보낸 표준 TXT 묶음을 ZIP 한 개로 접수
 - ITR-100L `DATA` 폴더의 날짜별 TXT를 모은 ZIP 하나를 접수하고 검증 후 Windows용 `tar.gz`로 전달
 - USB 자동 업로드 재시도 시 같은 작업의 중복 접수 방지
 - `VALIDATE_ONLY` / `TRANSMIT` 모드 명시
@@ -350,9 +350,12 @@ USB 자동 업로드는 `/v1/submissions`, `/v1/itr-archives`, `/v1/gnc-archives
 
 새 앱은 USB 폴더를 허용한 계정의 `updatedAt`을 `accountUpdatedAt` 필드로 보낸다. 접수 직전에 계정이 변경된 경우 서버는 HTTP 409로 중단한다. Windows로 전달 대기 중인 작업이 있으면 다른 공단 아이디로 바꿀 수 없다. 같은 아이디의 비밀번호는 변경할 수 있다.
 
-#### GNC-2000 D20 묶음
+#### GNC-2000 D20 또는 표준 TXT 묶음
 
-`MASTER.D20`과 `CASPOM*.d20` 등 함께 변환할 D20 파일은 원래 파일명을 유지하고 ZIP 루트에 한데 모은다. 서버는 GNC-2000 계정에서만 이 ZIP을 접수한다.
+앱이 같은 형식의 기록만 원래 파일명으로 ZIP 루트에 모아 보낸다. 서버는 GNC-2000 계정에서만 이 ZIP을 접수하며 D20과 TXT가 섞인 ZIP은 거절한다.
+
+- `MASTER.D20`과 `CASPOM*.d20` 등 D20 원본은 Windows에서 함께 변환한다.
+- 장치에서 직접 내보낸 표준 TXT는 한 개여도 압축한다. 서버는 `YYYYMMDD-차량번호-S-두자리숫자-일곱자리숫자.txt` 형식의 이름과 파일 시작 부분의 `############GNC-2000`을 확인한다. Windows 에이전트는 제조사 변환 단계를 건너뛰고 eTASClient에서 TXT를 검사한다.
 
 ```bash
 curl -X POST http://127.0.0.1:3000/v1/gnc-archives \
@@ -362,7 +365,7 @@ curl -X POST http://127.0.0.1:3000/v1/gnc-archives \
   -F 'file=@GNC.zip'
 ```
 
-아래 ITR ZIP과 같은 개수·크기·무결성 검사를 적용하고 확장자는 대소문자 구분 없이 D20만 허용한다. 원래 파일명은 매니페스트에 기록한다. 에이전트에 `UploadItrArchive`로 `<UUID>.tar.gz`를 보내고 `SubmitJob`의 `device_type`에 `GNC_2000`을 지정해 한 작업으로 처리한다.
+아래 ITR ZIP과 같은 개수·크기·무결성 검사를 적용한다. 매니페스트에 원래 파일명을 기록하고 내부 파일에는 형식에 따라 `.d20` 또는 `.txt` 확장자를 붙인다. 에이전트에 `UploadItrArchive`로 `<UUID>.tar.gz`를 보내고 `SubmitJob`의 `device_type`에 `GNC_2000`을 지정해 한 작업으로 처리한다.
 
 ### 5. ITR-100L DATA 폴더 접수
 
@@ -434,7 +437,7 @@ curl -H 'authorization: Bearer 로그인세션값' \
 | `failedAt`, `appVersion` | UTC 시각(`Date.toISOString()`), 앱 버전(선택) |
 | `file` | 해당 업로드에서 선택한 원본 전체의 백업 ZIP 한 개 |
 
-장치에 맞는 일반 DTR, D20 또는 TXT 원본만 1~2,000개 허용한다. 중복 이름을 보존하기 위해
+장치에 맞는 일반 DTR, D20 또는 TXT 원본만 1~2,000개 허용한다. GNC-2000은 접수와 같은 형식·파일명·헤더 검사를 적용한다. 중복 이름을 보존하기 위해
 `1/trip.dtr`, `2/trip.dtr`처럼 숫자 폴더를 붙일 수 있다. 원본 크기 합계는 `ETAS_UPLOAD_MAX_BYTES` 이내이며
 ZIP 컨테이너에 2 MiB를 추가 허용한다. 서버가 파일명, 크기와 CRC를 확인한다.
 서버는 요청 동안 `data/report-tmp`에 임시로 저장하고 성공·실패 시 삭제한다. 비정상 종료로 남은

@@ -7,6 +7,7 @@ import { ApiError } from "./api";
 import { UploadFailure } from "./upload";
 
 const mock = vi.hoisted(() => ({
+  platform: "android",
   pendingUsb: vi.fn(), consumeUsb: vi.fn(), releaseSession: vi.fn(), upload: vi.fn(), privacy: vi.fn(), accounts: vi.fn(),
   selectFolder: vi.fn(), selectFiles: vi.fn(), finishUsb: vi.fn(), openStorageSettings: vi.fn(),
   openBackup: vi.fn(), clearBackups: vi.fn(), listBackups: vi.fn(), exportBackup: vi.fn(), sendReport: vi.fn(),
@@ -21,11 +22,12 @@ const mock = vi.hoisted(() => ({
 }));
 
 vi.mock("@capacitor/core", () => ({
-  Capacitor: { getPlatform: () => "android" },
+  Capacitor: { getPlatform: () => mock.platform },
   registerPlugin: (name: string) => name === "AppUpdate" ? mock.update : name === "ResultNotifications" ? mock.notifications : {},
 }));
 vi.mock("./native-itr-folder", () => ({
-  isAndroid: true, usesNativeItrFolderPicker: () => true,
+  get isAndroid() { return mock.platform === "android"; },
+  usesNativeItrFolderPicker: () => mock.platform !== "web",
   selectNativeItrFolder: mock.selectFolder,
   releaseNativeCandidateSessions: mock.releaseSession,
   ItrFolderPicker: {
@@ -63,6 +65,7 @@ const attached = {
 };
 let root: Root;
 beforeEach(() => {
+  mock.platform = "android";
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetAllMocks();
   mock.load.mockResolvedValue({
@@ -172,6 +175,38 @@ it("설정에서 선택한 백업만 Android 문서 선택기로 내보낸다", 
   expect(mock.exportBackup).toHaveBeenCalledWith({ backupId: "older" });
   expect(mock.sendReport).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("사본을 저장했습니다");
+});
+
+it("웹 GNC 폴더 선택은 하위 공단 TXT를 수집하고 개별 파일 선택도 유지한다", async () => {
+  mock.platform = "web";
+  mock.accounts.mockResolvedValue([{ id: "car", deviceType: "GNC_2000", alias: "trip", updatedAt: "revision" }]);
+  await mount();
+  const folder = document.querySelector<HTMLInputElement>("input[webkitdirectory]")!;
+  const file = document.querySelector<HTMLInputElement>("input[type=file]:not([webkitdirectory])")!;
+  expect(file.accept).toContain(".txt");
+  expect(file.accept).toContain(".d20");
+  const clicked = vi.spyOn(folder, "click");
+  await click("USB 폴더 선택해 보내기");
+  expect(clicked).toHaveBeenCalledOnce();
+  const txt = new File(["############GNC-2000"], "20260101-테스트-S-01-0000000.txt");
+  Object.defineProperty(txt, "webkitRelativePath", { value: "USB/오류/" + txt.name });
+  Object.defineProperty(folder, "files", { value: [txt, new File(["sheet"], "분석결과.xlsx")] });
+  await act(async () => { folder.dispatchEvent(new Event("change", { bubbles: true })); });
+  expect(mock.upload.mock.calls[0][2]).toEqual([expect.objectContaining({ valid: true, relativePath: txt.webkitRelativePath })]);
+  expect(mock.finishUsb).not.toHaveBeenCalled();
+});
+
+it.each(["android", "ios"])("%s GNC 폴더 선택은 해당 장치로 공단 TXT를 접수한다", async platform => {
+  mock.platform = platform;
+  mock.accounts.mockResolvedValue([{ id: "car", deviceType: "GNC_2000", alias: "trip", updatedAt: "revision" }]);
+  const name = "20260101-테스트-S-01-0000000.txt";
+  mock.selectFolder.mockResolvedValue({ sessionId: "manual",
+    files: [{ name, relativePath: "USB/성공/" + name, size: 100, fileId: "a" }] });
+  await mount();
+  await click("USB 폴더 선택해 보내기");
+  expect(mock.selectFolder).toHaveBeenCalledWith("GNC_2000");
+  expect(mock.upload.mock.calls[0][2]).toEqual([expect.objectContaining({ name, valid: true })]);
+  expect(mock.releaseSession).toHaveBeenCalledOnce();
 });
 
 it("Android 개별 파일 접수는 자동 초기화를 켜도 원본을 정리하지 않는다", async () => {

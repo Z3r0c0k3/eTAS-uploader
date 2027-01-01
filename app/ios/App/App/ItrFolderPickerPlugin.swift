@@ -59,9 +59,10 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
             return
         }
 
+        let isGnc = call.getString("deviceType") == "GNC_2000"
         DispatchQueue.global(qos: .userInitiated).async {
             do {
-                let selection = try self.stageFolder(folder)
+                let selection = try self.stageFolder(folder, isGnc: isGnc)
                 DispatchQueue.main.async { call.resolve(with: selection) }
             } catch {
                 DispatchQueue.main.async {
@@ -81,7 +82,7 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
         }
         let path = sessionDirectory(sessionId)
             .appendingPathComponent("files", isDirectory: true)
-            .appendingPathComponent("\(fileId).txt", isDirectory: false)
+            .appendingPathComponent(fileId, isDirectory: false)
 
         DispatchQueue.global(qos: .userInitiated).async {
             do {
@@ -91,7 +92,7 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
                 }
             } catch {
                 DispatchQueue.main.async {
-                    call.reject("선택한 TXT 파일을 읽을 수 없습니다", "ITR_FILE_READ_FAILED", error)
+                    call.reject("선택한 운행기록을 읽을 수 없습니다", "ITR_FILE_READ_FAILED", error)
                 }
             }
         }
@@ -113,7 +114,7 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
         call.resolve()
     }
 
-    private func stageFolder(_ folder: URL) throws -> FolderSelection {
+    private func stageFolder(_ folder: URL, isGnc: Bool) throws -> FolderSelection {
         let accessed = folder.startAccessingSecurityScopedResource()
         defer {
             if accessed { folder.stopAccessingSecurityScopedResource() }
@@ -139,7 +140,15 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
 
         for case let fileURL as URL in enumerator {
             let values = try fileURL.resourceValues(forKeys: resourceKeys)
-            guard values.isRegularFile == true, fileURL.pathExtension.caseInsensitiveCompare("txt") == .orderedSame else {
+            guard values.isRegularFile == true else { continue }
+            let name = fileURL.lastPathComponent.precomposedStringWithCanonicalMapping
+            let ext = fileURL.pathExtension.lowercased()
+            if isGnc {
+                guard ext == "d20" || name.range(
+                    of: #"^[0-9]{8}-[가-힣A-Za-z0-9]+-S-[0-9]{2}-[0-9]{7}\.txt$"#,
+                    options: [.regularExpression, .caseInsensitive]
+                ) != nil else { continue }
+            } else if ext != "txt" {
                 continue
             }
             let size = Int64(values.fileSize ?? 0)
@@ -154,13 +163,13 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
             let relativePath = "\(rootName)/\(childPath)"
             sources.append(SourceFile(
                 url: fileURL,
-                name: fileURL.lastPathComponent.precomposedStringWithCanonicalMapping,
+                name: name,
                 relativePath: relativePath,
                 size: size,
                 lastModified: (values.contentModificationDate ?? Date()).timeIntervalSince1970 * 1_000
             ))
         }
-        guard !sources.isEmpty else { throw FolderImportError.noTxtFiles }
+        guard !sources.isEmpty else { throw FolderImportError.noRecords }
         sources.sort { $0.relativePath.localizedStandardCompare($1.relativePath) == .orderedAscending }
 
         let sessionId = UUID().uuidString
@@ -171,7 +180,7 @@ public final class ItrFolderPickerPlugin: CAPPlugin, CAPBridgedPlugin, UIDocumen
         do {
             let files = try sources.map { source -> StagedFile in
                 let fileId = UUID().uuidString
-                let destination = filesDirectory.appendingPathComponent("\(fileId).txt")
+                let destination = filesDirectory.appendingPathComponent(fileId)
                 try coordinatedCopy(from: source.url, to: destination)
                 let copiedSize = try destination.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? -1
                 guard Int64(copiedSize) == source.size else { throw FolderImportError.copyMismatch }
@@ -260,7 +269,7 @@ private struct StagedFile: Encodable {
 
 private enum FolderImportError: LocalizedError {
     case unreadableFolder
-    case noTxtFiles
+    case noRecords
     case tooManyFiles
     case tooLarge
     case unsafePath
@@ -269,11 +278,11 @@ private enum FolderImportError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .unreadableFolder: return "선택한 폴더를 읽을 수 없습니다"
-        case .noTxtFiles: return "선택한 폴더에서 TXT 운행기록을 찾지 못했습니다"
-        case .tooManyFiles: return "TXT는 최대 2,000개까지 선택할 수 있습니다"
-        case .tooLarge: return "TXT 전체 크기가 512MB를 초과했습니다"
+        case .noRecords: return "선택한 폴더에서 장치에 맞는 운행기록을 찾지 못했습니다"
+        case .tooManyFiles: return "운행기록은 최대 2,000개까지 선택할 수 있습니다"
+        case .tooLarge: return "운행기록 전체 크기가 512MB를 초과했습니다"
         case .unsafePath: return "선택한 폴더에 안전하지 않은 경로가 있습니다"
-        case .copyMismatch: return "TXT 파일을 준비하는 동안 크기가 변경됐습니다"
+        case .copyMismatch: return "운행기록을 준비하는 동안 크기가 변경됐습니다"
         }
     }
 }

@@ -1,5 +1,6 @@
 package kr.zerocoke.etasuploader;
 
+import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -21,6 +22,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -32,6 +34,38 @@ final class RecordZip {
     private static final Pattern INVALID_NAME = Pattern.compile(
         "[\\x00-\\x1f<>:\"/\\\\|?*\uFFFD]|^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³]) *\\."
     );
+    private static final Pattern GNC_TEXT_NAME = Pattern.compile(
+        "[0-9]{8}-[가-힣A-Za-z0-9]+-S-[0-9]{2}-[0-9]{7}\\.txt", Pattern.CASE_INSENSITIVE
+    );
+    private static final byte[] GNC_TEXT_HEADER = "############GNC-2000".getBytes(StandardCharsets.US_ASCII);
+
+    // Only GNC accepts a second input format. Never treat arbitrary USB text as a record.
+    static String matchingExtension(String deviceExtension, String name) {
+        if (name.startsWith(".")) return null;
+        if (name.toLowerCase(Locale.ROOT).endsWith(deviceExtension)) return deviceExtension;
+        if (Format.GNC_2000.extension.equals(deviceExtension) && GNC_TEXT_NAME.matcher(name).matches()) return ".txt";
+        return null;
+    }
+
+    static <T> String batchExtension(String deviceExtension, List<T> files, Function<T, String> name) {
+        String suffix = null;
+        for (T file : files) {
+            String match = matchingExtension(deviceExtension, name.apply(file));
+            if (match == null || (suffix != null && !suffix.equals(match))) return null;
+            suffix = match;
+        }
+        return suffix;
+    }
+
+    static InputStream checkedGncText(InputStream source) throws IOException {
+        BufferedInputStream input = new BufferedInputStream(source);
+        input.mark(GNC_TEXT_HEADER.length);
+        for (byte expected : GNC_TEXT_HEADER) {
+            if (input.read() != expected) throw new IOException("GNC-2000 공단 TXT의 헤더가 올바르지 않습니다. 원본 파일을 확인해주세요.");
+        }
+        input.reset();
+        return input;
+    }
 
     enum Format {
         ITR_100L(".txt", "DATA.zip"),
@@ -67,7 +101,9 @@ final class RecordZip {
     }
 
     static RecordZip create(File output, List<Source> files, Format format) throws IOException {
-        return create(output, files, format.extension, false);
+        String extension = batchExtension(format.extension, files, source -> source.name);
+        if (extension == null) throw new IOException("같은 형식의 운행기록만 함께 압축할 수 있습니다.");
+        return create(output, files, extension, false);
     }
 
     static RecordZip createBackup(File output, List<Source> files) throws IOException {

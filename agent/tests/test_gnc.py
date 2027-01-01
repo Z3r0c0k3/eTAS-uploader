@@ -103,9 +103,8 @@ class GncTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.converter.convert("invalid", self.raw, name)
 
-    def test_multi_file_job_hands_only_new_txt_to_uploader(self):
+    def _batch(self, contents, *, corrupt_hash=False):
         batch = self.root / "batch.tar.gz"
-        contents = {"MASTER.D20": b"metadata", "CASPOM01.d20": b"trips"}
         with tarfile.open(batch, "w:gz") as archive:
             def add(name, data):
                 member = tarfile.TarInfo(name)
@@ -113,12 +112,61 @@ class GncTests(unittest.TestCase):
                 archive.addfile(member, io.BytesIO(data))
 
             entries = []
-            for index, (name, blob) in enumerate(contents.items()):
-                slot = f"files/{index:06d}.d20"
+            for index, (name, blob) in enumerate(contents.items(), start=1):
+                slot = f"files/{index:06d}{Path(name).suffix.lower()}"
                 entries.append(dict(archiveName=slot, fileName=name, size=len(blob),
-                                    sha256=hashlib.sha256(blob).hexdigest()))
+                                    sha256="0" * 64 if corrupt_hash else hashlib.sha256(blob).hexdigest()))
                 add(slot, blob)
-            add("manifest.json", json.dumps(dict(version=1, fileCount=2, files=entries)).encode())
+            add("manifest.json", json.dumps(dict(version=1, fileCount=len(entries), files=entries)).encode())
+        return batch
+
+    def test_standard_txt_goes_directly_to_uploader_without_converter_installed(self):
+        self.executable.unlink()
+        contents = {
+            "20260101-가상00가0000-S-01-0000000.TXT": b"############GNC-2000\r\nfirst",
+            "20260102-가상00가0000-S-01-0000000.txt": b"############GNC-2000\r\nsecond",
+        }
+        batch = self._batch(contents)
+
+        def validate(*, files, transmit, **kwargs):
+            self.assertFalse(transmit)
+            self.assertEqual({file.name: file.read_bytes() for file in files}, contents)
+            return UploadResult(ValidationSummary(total=2, transferable=2), False)
+
+        uploader = Mock()
+        uploader.upload.side_effect = validate
+        pipeline = JobPipeline(self.config, uploader=uploader, gnc_converter=self.converter)
+        request = JobRequest("txt", batch.name, "id", "pw", DeviceType.GNC_2000)
+        pipeline.submit(request)
+        with patch.object(self.converter, "_run") as run, patch("etas_agent.pipeline.save_desktop_screenshot"):
+            pipeline._process(request)
+        run.assert_not_called()
+        uploader.upload.assert_called_once()
+        self.assertEqual(pipeline.get("txt").state, JobState.READY_TO_TRANSMIT)
+        self.assertFalse(batch.exists())
+        self.assertFalse((self.config.state_dir / "work" / "txt").exists())
+
+    def test_rejects_mixed_or_invalid_exports_before_conversion(self):
+        name = "20260101-가상00가0000-S-01-0000000.txt"
+        data = b"############GNC-2000\r\nrecord"
+        for contents in (
+            {name: data, "MASTER.D20": b"raw"},
+            {"MASTER.D20": b"raw", name: data},
+            {name: data, name.replace("0101-", "0102-"): b"unrelated"},
+            {"../" + name: data},
+            {"notes.csv": data},
+        ):
+            with self.subTest(names=list(contents)), patch.object(self.converter, "_run") as run:
+                with self.assertRaises(ValueError):
+                    self.converter.convert("invalid", self._batch(contents), "")
+                run.assert_not_called()
+                self.assertFalse((self.config.state_dir / "work" / "invalid" / "gnc-input").exists())
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.converter.convert("invalid", self._batch({name: data}, corrupt_hash=True), "")
+
+    def test_multi_file_job_hands_only_new_txt_to_uploader(self):
+        contents = {"MASTER.D20": b"metadata", "CASPOM01.d20": b"trips"}
+        batch = self._batch(contents)
 
         def simulate(exe, folder, vehicle):
             inputs = Path(folder.rstrip("\\"))

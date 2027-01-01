@@ -3,7 +3,7 @@ type PublicPage = "home" | "privacy" | "location";
 export function homePage(): string {
   return publicPage(
     "운행기록 제출을 더 간단하게",
-    "휴대폰에서 DTR·D20 파일과 DATA 폴더의 TXT 운행기록을 접수하고 공단 eTAS 제출을 자동화합니다.",
+    "휴대폰에서 DTR·D20·TXT 운행기록을 접수하고 공단 eTAS 제출을 자동화합니다.",
     "home",
     `
       <main>
@@ -19,7 +19,7 @@ export function homePage(): string {
             <div class="preview-top"><span>ETAS 간편 제출</span><i></i></div>
             <strong>운행기록 보내기</strong>
             <div class="preview-card accent"><b>01</b><span>USB 연결<small>등록한 폴더에서 기록 찾기</small></span></div>
-            <div class="preview-card"><b>02</b><span>자동 접수<small>DTR · D20 · DATA 폴더</small></span></div>
+            <div class="preview-card"><b>02</b><span>자동 접수<small>DTR · D20 · TXT</small></span></div>
             <div class="preview-card"><b>03</b><span>기록 처리<small>검사 후 설정에 따라 공단 전송</small></span></div>
           </div>
         </section>
@@ -28,8 +28,8 @@ export function homePage(): string {
           <div class="section-heading"><p class="eyebrow">HOW IT WORKS</p><h2>복잡한 PC 작업을 세 단계로</h2><p>기존 eTAS 제출 절차는 그대로 사용하면서 반복되는 파일 처리와 화면 조작을 자동화합니다.</p></div>
           <div class="feature-grid">
             <article><span class="step">1</span><h3>계정 연결</h3><p>관리자가 발급한 앱 계정으로 로그인한 뒤 공단 eTAS 계정을 연결하고 운행기록장치 종류를 선택하세요.</p></article>
-            <article><span class="step">2</span><h3>USB 연결</h3><p>ECO DTG-1000의 DTR 파일과 GNC-2000의 D20 파일을 읽습니다. ITR-100L은 DATA 폴더의 TXT를 한 곳에 모아 ZIP 파일로 보냅니다.</p></article>
-            <article><span class="step">3</span><h3>자동 처리</h3><p>서버에 접수한 기록은 변환과 검사를 거칩니다. 공단 전송을 켜면 검사 후 eTAS로 전송합니다. 앱의 업로드 내역에서 처리 결과를 확인하세요.</p></article>
+            <article><span class="step">2</span><h3>USB 연결</h3><p>ECO DTG-1000은 DTR, GNC-2000은 D20 또는 표준 TXT, ITR-100L은 DATA 폴더의 TXT를 읽습니다. 앱이 TXT 운행기록을 기기에서 압축해 보냅니다.</p></article>
+            <article><span class="step">3</span><h3>자동 처리</h3><p>DTR과 D20은 변환 후 검사하고 표준 TXT는 바로 검사합니다. 공단 전송을 켜면 검사 후 eTAS로 전송합니다. 앱의 업로드 내역에서 처리 결과를 확인하세요.</p></article>
           </div>
         </section>
 

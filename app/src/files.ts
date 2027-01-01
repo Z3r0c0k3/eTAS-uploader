@@ -4,13 +4,20 @@ import type { NativeItrFolderSelection } from "./native-itr-folder";
 const MIN_DTR_BYTES = 69;
 const MAX_DTR_BYTES = 512 * 1024 * 1024;
 
+// A GNC export can also contain spreadsheets and unrelated text files.
+export function gncRecordExtension(name: string): ".d20" | ".txt" | null {
+  if (name.toLowerCase().endsWith(".d20")) return ".d20";
+  return /^\d{8}-[가-힣A-Za-z0-9]+-S-\d{2}-\d{7}\.txt$/i.test(name.normalize("NFC")) ? ".txt" : null;
+}
+
 export function candidatesFrom(
   files: FileList | File[],
   deviceType: Account["deviceType"] = "ECO_DTG_1000",
 ): FileCandidate[] {
   const selected = Array.from(files).filter(
     (file) => !(file.webkitRelativePath || file.name).split("/").some(part => part.startsWith("."))
-      && (deviceType !== "ITR_100L" || file.name.toLowerCase().endsWith(".txt")),
+      && (deviceType !== "ITR_100L" || file.name.toLowerCase().endsWith(".txt"))
+      && (deviceType !== "GNC_2000" || gncRecordExtension(file.name) !== null),
   );
   return selected.map((file, index) => {
     const relativePath = (file.webkitRelativePath || file.name).normalize("NFC");
@@ -51,7 +58,7 @@ export function candidatesFromNativeItr(
 function validateRecord(file: Pick<File, "name" | "size">, type: Account["deviceType"]): string | null {
   if (type === "ITR_100L") return validateItrTxt(file);
   if (type === "ECO_DTG_1000") return validateDtr(file);
-  if (!file.name.toLowerCase().endsWith(".d20")) return "GNC-2000 D20 파일이 아니에요";
+  if (!gncRecordExtension(file.name)) return "GNC-2000 공단 TXT 또는 D20 파일을 선택해주세요";
   if (file.size <= 0) return "기록이 비어 있어요";
   if (file.size > MAX_DTR_BYTES) return "파일 크기가 512MiB를 넘어요. 선택한 원본 파일을 확인해주세요.";
   return null;

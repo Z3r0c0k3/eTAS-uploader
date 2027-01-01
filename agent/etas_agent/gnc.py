@@ -1,4 +1,4 @@
-"""GreenCore 1.0.35 converts a directory and can move its inputs into bak."""
+"""Pass through standard GNC TXT exports or convert D20 files with GreenCore 1.0.35."""
 from __future__ import annotations
 
 import ctypes
@@ -24,14 +24,18 @@ class GncConverter:
         self.config = config
 
     def convert(self, job_id: str, source: Path, original_name: str) -> ConversionResult:
+        is_archive = source.name.casefold().endswith(".tar.gz")
+        if is_archive:
+            prepared = ItrArchivePreparer(self.config, gnc=True).prepare(job_id, source)
+            if prepared.files[0].name.casefold().endswith(".txt"):
+                return prepared
+
         executable = self.config.gnc_executable
         if not executable.is_file():
             raise UiAutomationError("GNC_NOT_INSTALLED", "GNC-2000 변환 프로그램 경로를 확인해주세요")
         work = self.config.state_dir / "work" / validate_job_id(job_id)
         inputs = work / "gnc-input"
-        if source.name.casefold().endswith(".tar.gz"):
-            ItrArchivePreparer(self.config, gnc=True).prepare(job_id, source)
-        else:
+        if not is_archive:
             ItrArchivePreparer.validate_file_name(original_name, ".d20")
             inputs.mkdir(parents=True, exist_ok=False)
             shutil.copyfile(source, inputs / original_name)

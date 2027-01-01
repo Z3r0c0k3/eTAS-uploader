@@ -13,7 +13,7 @@ const settings: AppSettings = {
 const account: Account = {
   id: "vehicle", deviceType: "ITR_100L", alias: "A", etasUser: "test", createdAt: "", updatedAt: "",
 };
-function record(path: string, contents: string) {
+function record(path: string, contents: BlobPart) {
   const file = new File([contents], path.split("/").pop()!);
   Object.defineProperty(file, "webkitRelativePath", { value: path });
   return file;
@@ -70,6 +70,43 @@ describe("자동 제출", () => {
     const request = vi.fn();
     vi.stubGlobal("fetch", request);
     await expect(uploadRecords(settings, account, files, vi.fn())).rejects.toThrow("서로 달라요");
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("GNC 공단 TXT는 루트·성공·오류 폴더에서 모아 원본 바이트를 유지한 ZIP 한 개로 보낸다", async () => {
+    const request = vi.fn().mockResolvedValue(Response.json({ id: "record", state: "RECEIVED" }));
+    vi.stubGlobal("fetch", request);
+    const files = ["USB/", "USB/성공/", "USB/오류/"].map((dir, i) => record(
+      dir + "2026010" + (i + 1) + "-테스트-S-01-0000000." + (i === 1 ? "TXT" : "txt"),
+      new Blob(["############GNC-2000", new Uint8Array([0xb0, 0xa1, i, 13, 10])]),
+    ));
+    const records = candidatesFrom([
+      ...files, record("USB/분석결과.xlsx", "sheet"), record("USB/배차정보.xlsx", "sheet"),
+      record("USB/오류/memo.txt", "private"), record("USB/.trash/" + files[0].name, "old"),
+    ], "GNC_2000");
+    expect(records.map(item => item.relativePath)).toEqual(files.map(file => file.webkitRelativePath));
+    await uploadRecords(settings, { ...account, deviceType: "GNC_2000" }, records, vi.fn());
+    expect(request).toHaveBeenCalledOnce();
+    const [url, init] = request.mock.calls[0];
+    expect(url).toBe(settings.serverUrl + "/v1/gnc-archives");
+    const posted = init.body.get("file") as File;
+    expect(posted.name).toBe("GNC.zip");
+    const entries = unzipSync(new Uint8Array(await posted.arrayBuffer()));
+    expect(Object.keys(entries)).toEqual(files.map(file => file.name));
+    for (const file of files) expect(entries[file.name]).toEqual(new Uint8Array(await file.arrayBuffer()));
+    expect((await packageRecords(records.reverse(), "GNC_2000")).key).toBe(init.body.get("idempotencyKey"));
+  });
+
+  it("GNC 공단 TXT의 헤더가 다르거나 D20이 섞이면 일부만 제출하지 않는다", async () => {
+    const request = vi.fn();
+    vi.stubGlobal("fetch", request);
+    const gnc = { ...account, deviceType: "GNC_2000" } as const;
+    const good = record("20260101-테스트-S-01-0000000.txt", "############GNC-2000\r\n");
+    const bad = record("20260102-테스트-S-01-0000000.txt", "############ITR-100L");
+    const send = (files: File[]) => uploadRecords(settings, gnc, candidatesFrom(files, gnc.deviceType), vi.fn());
+    await expect(send([good, bad])).rejects.toThrow("헤더");
+    await expect(send([good, record("MASTER.D20", "raw")])).rejects.toThrow("따로 선택");
+    await expect(send([record("USB/memo.txt", "private")])).rejects.toThrow("찾지 못했어요");
     expect(request).not.toHaveBeenCalled();
   });
 

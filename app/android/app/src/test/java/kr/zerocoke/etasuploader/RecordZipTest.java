@@ -5,6 +5,7 @@ import static kr.zerocoke.etasuploader.RecordZip.Format.ITR_100L;
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 
 import java.io.ByteArrayInputStream;
@@ -66,6 +67,53 @@ public class RecordZipTest {
             assertArrayEquals(Files.readAllBytes(first.file.toPath()), zip.getInputStream(zip.getEntry(first.name)).readAllBytes());
             assertArrayEquals(Files.readAllBytes(second.file.toPath()), zip.getInputStream(zip.getEntry(second.name)).readAllBytes());
         }
+    }
+
+    @Test
+    public void gncScanAcceptsOnlyRawD20AndNamedTextExports() {
+        String suffix = GNC_2000.extension;
+        String name = "20260101-가상00가0000-S-01-0000000.TXT";
+        assertEquals(".txt", RecordZip.matchingExtension(suffix, name));
+        assertEquals(".d20", RecordZip.matchingExtension(suffix, "MASTER.D20"));
+        for (String unrelated : Arrays.asList("분석결과.xlsx", "배차정보.xlsx", "readme.txt", "trip.dtr",
+            "." + name, "folder/" + name, name.replace("-S-", "-X-"), name.replace("-01-", "-1-"))) {
+            assertNull(RecordZip.matchingExtension(suffix, unrelated));
+        }
+        assertEquals(".txt", RecordZip.matchingExtension(ITR_100L.extension, "day.txt"));
+        assertNull(RecordZip.matchingExtension(".dtr", name));
+    }
+
+    @Test
+    public void checksGncHeaderBeforeStagingWithoutChangingOriginalBytes() throws Exception {
+        byte[] bytes = "############GNC-2000\r\n".getBytes(StandardCharsets.US_ASCII);
+        bytes[bytes.length - 1] = (byte) 0xff;
+        ByteArrayOutputStream staged = new ByteArrayOutputStream();
+        RecordZip.copy(RecordZip.checkedGncText(new ByteArrayInputStream(bytes)),
+            staged, RecordZip.sha256(), new byte[8], bytes.length);
+        assertArrayEquals(bytes, staged.toByteArray());
+        for (String invalid : Arrays.asList("", "############GNC", "############ITR-100L", "hello")) {
+            assertThrows(IOException.class, () -> RecordZip.checkedGncText(
+                new ByteArrayInputStream(invalid.getBytes(StandardCharsets.US_ASCII))));
+        }
+    }
+
+    @Test
+    public void gncArchivesPreserveTextNamesAndRejectMixedFormatsInEitherOrder() throws Exception {
+        RecordZip.Source first = source("20260101-가상00가0000-S-01-0000000.txt", "############GNC-2000\r\n1");
+        RecordZip.Source second = source("20260102-가상00가0000-S-01-0000000.TXT", "############GNC-2000\r\n2");
+        RecordZip.Source raw = source("MASTER.D20", "raw");
+        assertEquals(1, RecordZip.create(temp.newFile(), Collections.singletonList(first), GNC_2000).fileCount);
+        File output = temp.newFile(GNC_2000.archiveName);
+        RecordZip.create(output, Arrays.asList(first, second), GNC_2000);
+        try (ZipFile zip = new ZipFile(output)) {
+            assertEquals(2, zip.size());
+            for (RecordZip.Source entry : Arrays.asList(first, second)) {
+                assertArrayEquals(Files.readAllBytes(entry.file.toPath()), zip.getInputStream(zip.getEntry(entry.name)).readAllBytes());
+            }
+        }
+        assertThrows(IOException.class, () -> RecordZip.create(temp.newFile(), Arrays.asList(first, raw), GNC_2000));
+        assertThrows(IOException.class, () -> RecordZip.create(temp.newFile(), Arrays.asList(raw, first), GNC_2000));
+        assertThrows(IOException.class, () -> RecordZip.create(temp.newFile(), Arrays.asList(first, source("day.txt", "other")), GNC_2000));
     }
 
     @Test
